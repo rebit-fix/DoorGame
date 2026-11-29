@@ -1,0 +1,73 @@
+{
+  "version": 1,
+  "regions": {
+    "garden": {
+      "name": "苔庭",
+      "base": "#6f8f5a",
+      "accent": "#b9d69b",
+      "deep": "#33432d",
+      "light": "#e4e8d5",
+      "texture": "moss"
+    },
+    "hall": {
+      "name": "潮厅",
+      "base": "#4d7f8f",
+      "accent": "#a6d6dc",
+      "deep": "#223b44",
+      "light": "#dbe8e6",
+      "texture": "tide"
+    },
+    "forge": {
+      "name": "烬庭",
+      "base": "#a65b46",
+      "accent": "#e5a184",
+      "deep": "#4d2922",
+      "light": "#ecd9cd",
+      "texture": "ash"
+    }
+  },
+  "nav_landmarks": {
+    "nav_arbor": {
+      "name": "古树拱门",
+      "style": "arbor",
+      "accent": "#e0c07a"
+    },
+    "nav_bell": {
+      "name": "潮汐之钟",
+      "style": "bell",
+      "accent": "#a9d6da"
+    },
+    "nav_forge": {
+      "name": "余烬之炉",
+      "style": "forge",
+      "accent": "#f0a06a"
+    }
+  },
+  "struct_landmarks": {
+    "str_shards": {
+      "name": "裂石堆",
+      "style": "shards",
+      "accent": "#c9a26a"
+    },
+    "str_eye": {
+      "name": "铜眼牌",
+      "style": "eye",
+      "accent": "#d7b36f"
+    },
+    "str_lantern": {
+      "name": "蛾灯",
+      "style": "lantern",
+      "accent": "#e7b26e"
+    },
+    "str_root": {
+      "name": "盘根结",
+      "style": "root",
+      "accent": "#9fbf7d"
+    },
+    "str_tally": {
+      "name": "粉笔记数",
+      "style": "tally",
+      "accent": "#e3d3b1"
+    }
+  }
+}

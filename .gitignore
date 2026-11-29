@@ -1,0 +1,10 @@
+# Godot 4+ specific ignores
+.godot/
+/android/
+
+# Export / build output
+/door.exe
+/door.console.exe
+/door.pck
+/windows/
+/windows.zip

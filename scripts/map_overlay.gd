@@ -1,0 +1,941 @@
+class_name MapOverlay
+extends Control
+
+signal marks_changed
+signal mark_placed(kind: String)
+signal brush_changed(brush: String)
+
+const PAPER := Color("#e9dfc9")
+const INK := Color("#25313a")
+const LINK := Color("#3b5b63")
+const AMBER := Color("#a8742d")
+const GOLD := Color("#9a712f")
+
+var model: LevelModel
+var current_id: String = ""
+var visited: Dictionary = {}
+## Rotation of the current game cell in the scene. The whole drawing is rotated
+## around the drawn current cell so both current cells point the same way.
+var scene_rotation: float = 0.0
+var map_rotation: float = 0.0
+var _map_pivot: Vector2 = Vector2(800, 450)
+## Player-drawn map cells. Plain dictionaries so they round-trip through JSON:
+## { "id": "m1", "center": [x, y], "radius": 52.0, "rotation": 0.0,
+##   "sides": 6, "game_cell": "w1" }
+## game_cell is optional: it links a drawn cell to the real game cell it means.
+var map_cells: Array = []
+var marks: Dictionary = {}
+
+var brush: String = "cell"
+var cell_sides: int = 6
+var hover_key: String = ""
+var hover_cell_id: String = ""
+var hover_screen: Vector2 = Vector2.ZERO
+var pending_link_key: String = ""
+var target_hover_cell: String = ""
+var time: float = 0.0
+
+var drag_active: bool = false
+var drag_start: Vector2 = Vector2.ZERO
+var drag_now: Vector2 = Vector2.ZERO
+
+var panel_rect := Rect2(92, 58, 1416, 784)
+var paper_rect := Rect2(132, 156, 1336, 556)
+var _brush_rects: Dictionary = {}
+var _noise: Array = []
+var _stains: Array = []
+var _next_id: int = 1
+var _status_text: String = ""
+var _status_timer: float = 0.0
+
+
+func _ready() -> void:
+	visible = false
+	position = Vector2.ZERO
+	size = Vector2(1600, 900)
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_process(true)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 44021
+	for i in range(150):
+		_noise.append({
+			"p": Vector2(rng.randf_range(panel_rect.position.x, panel_rect.end.x), rng.randf_range(panel_rect.position.y, panel_rect.end.y)),
+			"r": rng.randf_range(0.4, 1.5),
+			"a": rng.randf_range(0.012, 0.04),
+		})
+	for i in range(4):
+		_stains.append({
+			"p": Vector2(rng.randf_range(200, 1400), rng.randf_range(180, 720)),
+			"r": rng.randf_range(30, 90),
+			"a": rng.randf_range(0.012, 0.026),
+		})
+	_brush_rects = {
+		"cell": Rect2(150, 760, 124, 40),
+		"link": Rect2(286, 760, 124, 40),
+		"unsure": Rect2(422, 760, 124, 40),
+		"erase": Rect2(558, 760, 112, 40),
+	}
+
+
+func setup(level: LevelModel) -> void:
+	model = level
+	queue_redraw()
+
+
+func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: Dictionary, scene_rot: float = 0.0, reset_view: bool = false) -> void:
+	current_id = cid
+	visited = visited_cells
+	map_cells = cells
+	marks = mark_map
+	scene_rotation = scene_rot
+	cell_sides = 6
+	if model != null and model.cells.has(cid):
+		cell_sides = model.cells[cid].sides
+	_clean_cells()
+	_next_id = 1
+	for c in map_cells:
+		var n := int(str(c.get("id", "m0")).trim_prefix("m"))
+		_next_id = maxi(_next_id, n + 1)
+	if reset_view:
+		map_rotation = 0.0
+		_map_pivot = paper_rect.get_center()
+	_refresh_view_rotation()
+	queue_redraw()
+
+
+## Rotates the whole drawing rigidly around the drawn current cell, so that
+## cell's first edge points the same way as the current scene cell's first edge.
+## Adjacent drawn cells keep their relative positions; only the whole sheet of
+## cells turns.
+func _refresh_view_rotation() -> void:
+	if model == null or current_id == "" or not model.cells.has(current_id):
+		return
+	var c := _cell_for_game(current_id)
+	if c.is_empty():
+		return
+	var pts := _cell_verts(c)
+	if pts.size() < 2:
+		return
+	var game: CellData = model.cells[current_id]
+	var drawn_edge := (pts[1] - pts[0]).angle()
+	var target_edge := game.edge_angle(0) + scene_rotation
+	_map_pivot = _cell_center(c)
+	map_rotation = wrapf(target_edge - drawn_edge, -PI, PI)
+
+
+func open() -> void:
+	visible = true
+	hover_key = ""
+	hover_cell_id = ""
+	hover_screen = Vector2.ZERO
+	pending_link_key = ""
+	target_hover_cell = ""
+	drag_active = false
+	_status_text = ""
+	_status_timer = 0.0
+	queue_redraw()
+
+
+func close() -> void:
+	visible = false
+	hover_key = ""
+	hover_cell_id = ""
+	pending_link_key = ""
+	target_hover_cell = ""
+	drag_active = false
+
+
+func is_choosing_target() -> bool:
+	return pending_link_key != ""
+
+
+func is_dragging_cell() -> bool:
+	return drag_active
+
+
+func cycle_brush() -> void:
+	match brush:
+		"cell":
+			brush = "link"
+		"link":
+			brush = "unsure"
+		"unsure":
+			brush = "erase"
+		_:
+			brush = "cell"
+	drag_active = false
+	pending_link_key = ""
+	hover_key = ""
+	hover_cell_id = ""
+	target_hover_cell = ""
+	brush_changed.emit(brush)
+	queue_redraw()
+
+
+func select_brush(b: String) -> void:
+	if b not in ["cell", "link", "unsure", "erase"]:
+		return
+	brush = b
+	drag_active = false
+	pending_link_key = ""
+	hover_key = ""
+	hover_cell_id = ""
+	target_hover_cell = ""
+	brush_changed.emit(brush)
+	queue_redraw()
+
+
+func cycle_cell_shape() -> void:
+	cell_sides = 4 if cell_sides == 6 else 6
+	_set_status("画格形状：%s" % ("正方形" if cell_sides == 4 else "六边形"))
+	queue_redraw()
+
+
+func cancel_target() -> void:
+	pending_link_key = ""
+	target_hover_cell = ""
+	queue_redraw()
+
+
+func cancel_drag() -> void:
+	drag_active = false
+	queue_redraw()
+
+
+func confirm_place() -> void:
+	if pending_link_key != "":
+		if target_hover_cell != "":
+			_set_target(target_hover_cell)
+		return
+	if brush in ["link", "unsure", "erase"] and hover_key != "":
+		_activate_edge(hover_key)
+
+
+func _activate_edge(key: String) -> void:
+	match brush:
+		"link":
+			pending_link_key = key
+			target_hover_cell = ""
+			queue_redraw()
+		"unsure":
+			var mark := _mark(key)
+			mark["unsure"] = not bool(mark.get("unsure", false))
+			_changed("unsure")
+		"erase":
+			_erase(key)
+
+
+func _set_target(cell_id: String) -> void:
+	if pending_link_key == "" or not _has_cell(cell_id):
+		return
+	var mark := _mark(pending_link_key)
+	mark["target"] = cell_id
+	pending_link_key = ""
+	target_hover_cell = ""
+	_changed("link")
+	queue_redraw()
+
+
+func _erase(key: String) -> void:
+	if marks.erase(key):
+		_changed("erase", false)
+		queue_redraw()
+
+
+func _changed(kind: String, play_sound: bool = true) -> void:
+	for key in marks.keys():
+		var parts := LevelModel.split_edge_key(str(key))
+		var cid := str(parts[0])
+		if not _has_cell(cid):
+			marks.erase(key)
+			continue
+		var v = marks[key]
+		if not (v is Dictionary):
+			marks.erase(key)
+			continue
+		var target := str(v.get("target", ""))
+		var unsure := bool(v.get("unsure", false))
+		if target != "" and not _has_cell(target):
+			target = ""
+			v["target"] = ""
+		if target == "" and not unsure:
+			marks.erase(key)
+	marks_changed.emit()
+	if play_sound:
+		mark_placed.emit(kind)
+	queue_redraw()
+
+
+func _mark(key: String) -> Dictionary:
+	if not marks.has(key) or not (marks[key] is Dictionary):
+		marks[key] = {"target": "", "unsure": false}
+	return marks[key]
+
+
+func _mark_count(cell_id: String) -> int:
+	var n := 0
+	for key in marks.keys():
+		var parts := LevelModel.split_edge_key(str(key))
+		if str(parts[0]) != cell_id:
+			continue
+		var v = marks[key]
+		if v is Dictionary and (str(v.get("target", "")) != "" or bool(v.get("unsure", false))):
+			n += 1
+	return n
+
+
+func _set_status(text: String, seconds: float = 2.6) -> void:
+	_status_text = text
+	_status_timer = seconds
+
+
+# ---------------------------------------------------------------------------
+# Drawn-cell helpers
+# ---------------------------------------------------------------------------
+
+func _has_cell(cid: String) -> bool:
+	return _cell_by_id(cid) != null
+
+
+func _cell_by_id(cid: String) -> Dictionary:
+	for c in map_cells:
+		if str(c.get("id", "")) == cid:
+			return c
+	return {}
+
+
+func _cell_center(c: Dictionary) -> Vector2:
+	var cen: Array = c.get("center", [0, 0])
+	return Vector2(float(cen[0]), float(cen[1]))
+
+
+func _cell_verts(c: Dictionary) -> PackedVector2Array:
+	var cen := _cell_center(c)
+	var r := float(c.get("radius", 52.0))
+	var rot := float(c.get("rotation", 0.0))
+	var sides := int(c.get("sides", 6))
+	var off := 0.0
+	if sides == 4:
+		off = PI * 0.25
+	var pts := PackedVector2Array()
+	for i in range(sides):
+		var a := rot + off + TAU * float(i) / float(sides)
+		pts.append(cen + Vector2(cos(a), sin(a)) * r)
+	return pts
+
+
+func _cell_edges(c: Dictionary) -> Array:
+	var pts := _cell_verts(c)
+	var out: Array = []
+	for i in range(pts.size()):
+		out.append([pts[i], pts[(i + 1) % pts.size()]])
+	return out
+
+
+## The drawing is rotated as one sheet around the drawn current cell. These
+## helpers map raw paper coordinates to what is actually shown on screen.
+func _view_point(p: Vector2) -> Vector2:
+	if absf(map_rotation) < 0.000001:
+		return p
+	return _map_pivot + (p - _map_pivot).rotated(map_rotation)
+
+
+func _view_center(c: Dictionary) -> Vector2:
+	return _view_point(_cell_center(c))
+
+
+func _view_verts(c: Dictionary) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if absf(map_rotation) < 0.000001:
+		return _cell_verts(c)
+	for p in _cell_verts(c):
+		out.append(_view_point(p))
+	return out
+
+
+func _map_point(screen: Vector2) -> Vector2:
+	if absf(map_rotation) < 0.000001:
+		return screen
+	return _map_pivot + (screen - _map_pivot).rotated(-map_rotation)
+
+
+func _clean_cells() -> void:
+	var seen: Dictionary = {}
+	var out: Array = []
+	for c in map_cells:
+		if not (c is Dictionary):
+			continue
+		var cid := str(c.get("id", ""))
+		if cid == "" or seen.has(cid):
+			continue
+		if not c.has("center") or not c.has("radius"):
+			continue
+		seen[cid] = true
+		out.append(c)
+	map_cells.clear()
+	map_cells.append_array(out)
+
+
+func _add_cell(center: Vector2, radius: float, sides: int, rotation: float, associate_current: bool = false) -> String:
+	var cid := "m%d" % _next_id
+	_next_id += 1
+	var game_cell := ""
+	if associate_current and current_id != "" and _cell_for_game(current_id).is_empty():
+		game_cell = current_id
+	map_cells.append({
+		"id": cid,
+		"center": [center.x, center.y],
+		"radius": radius,
+		"rotation": rotation,
+		"sides": sides,
+		"game_cell": game_cell,
+	})
+	if game_cell != "":
+		_refresh_view_rotation()
+	_changed("cell", false)
+	return cid
+
+
+func _cell_for_game(game_cell_id: String) -> Dictionary:
+	if game_cell_id == "":
+		return {}
+	for c in map_cells:
+		if str(c.get("game_cell", "")) == game_cell_id:
+			return c
+	return {}
+
+
+func _set_current_cell(cid: String, toggle: bool) -> void:
+	if cid == "" or current_id == "":
+		return
+	var c := _cell_by_id(cid)
+	if c.is_empty():
+		return
+	var already: bool = str(c.get("game_cell", "")) == current_id
+	for cc in map_cells:
+		if str(cc.get("game_cell", "")) == current_id:
+			cc["game_cell"] = ""
+	if not (toggle and already):
+		c["game_cell"] = current_id
+		_set_status("已将这一格标为当前格")
+	else:
+		_set_status("已取消当前格标记")
+	_refresh_view_rotation()
+	if hover_screen != Vector2.ZERO:
+		_update_hover(hover_screen)
+	_changed("cell", false)
+
+
+func set_current_here() -> void:
+	if hover_cell_id == "":
+		_set_status("把鼠标移到已画格子上，再按 R")
+		return
+	_set_current_cell(hover_cell_id, true)
+
+
+func _delete_cell(cid: String) -> void:
+	var idx := -1
+	for i in range(map_cells.size()):
+		if str((map_cells[i] as Dictionary).get("id", "")) == cid:
+			idx = i
+			break
+	if idx < 0:
+		return
+	map_cells.remove_at(idx)
+	for key in marks.keys():
+		var parts := LevelModel.split_edge_key(str(key))
+		var v = marks[key]
+		if str(parts[0]) == cid or (v is Dictionary and str(v.get("target", "")) == cid):
+			marks.erase(key)
+	_changed("erase", false)
+	_set_status("已删除手绘格")
+
+
+func debug_add_cell(center: Vector2, radius: float, sides: int, rotation: float = 0.0) -> String:
+	return _add_cell(center, radius, sides, rotation)
+
+
+# ---------------------------------------------------------------------------
+# Hit testing
+# ---------------------------------------------------------------------------
+
+func _edge_at_screen(screen: Vector2) -> String:
+	var best := 999999.0
+	var best_key := ""
+	for c in map_cells:
+		var cid := str(c.get("id", ""))
+		var pts := _view_verts(c)
+		for i in range(pts.size()):
+			var q := Geometry2D.get_closest_point_to_segment(screen, pts[i], pts[(i + 1) % pts.size()])
+			var d := q.distance_to(screen)
+			if d < best and d <= 14.0:
+				best = d
+				best_key = LevelModel.edge_key(cid, i)
+	return best_key
+
+
+func _cell_at_screen(screen: Vector2) -> String:
+	for c in map_cells:
+		var pts := _view_verts(c)
+		if Geometry2D.is_point_in_polygon(screen, pts):
+			return str(c.get("id", ""))
+	return ""
+
+
+func _update_hover(screen: Vector2) -> void:
+	hover_screen = screen
+	hover_cell_id = _cell_at_screen(screen)
+	hover_key = _edge_at_screen(screen)
+	if hover_cell_id == "" and hover_key != "":
+		hover_cell_id = str(LevelModel.split_edge_key(hover_key)[0])
+	queue_redraw()
+
+
+func _shared_edge(a: Vector2, b: Vector2, exclude_id: String) -> Dictionary:
+	for c in map_cells:
+		if str(c.get("id", "")) == exclude_id:
+			continue
+		var pts := _cell_verts(c)
+		for i in range(pts.size()):
+			var c0 := pts[i]
+			var c1 := pts[(i + 1) % pts.size()]
+			if (a.distance_to(c0) < 1.5 and b.distance_to(c1) < 1.5) or (a.distance_to(c1) < 1.5 and b.distance_to(c0) < 1.5):
+				return c
+	return {}
+
+
+func _add_adjacent_cell(edge_key_text: String) -> bool:
+	var parts := LevelModel.split_edge_key(edge_key_text)
+	var src := _cell_by_id(str(parts[0]))
+	if src.is_empty():
+		return false
+	var pts := _cell_verts(src)
+	var i := int(parts[1])
+	if i < 0 or i >= pts.size():
+		return false
+	var a := pts[i]
+	var b := pts[(i + 1) % pts.size()]
+	if not _shared_edge(a, b, str(parts[0])).is_empty():
+		_set_status("这条边已经有相邻格了")
+		return true
+	var edge_len := a.distance_to(b)
+	if edge_len < 4.0:
+		return false
+	var n := cell_sides
+	var half := PI / float(n)
+	var r := edge_len / (2.0 * sin(half))
+	var apothem := r * cos(half)
+	var mid := (a + b) * 0.5
+	var src_center := _cell_center(src)
+	var outward := (mid - src_center).normalized()
+	if outward.length_squared() < 0.5:
+		outward = Vector2.DOWN
+	var new_center := mid + outward * apothem
+	var off := PI * 0.25 if n == 4 else 0.0
+	var rot := (a - new_center).angle() - off
+	_add_cell(new_center, r, n, rot, true)
+	_set_status("贴边画下相邻格：%s · %d 条边" % ["正方形" if n == 4 else "六边形", n])
+	return true
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not visible:
+		return
+	if event is InputEventMouseMotion:
+		hover_screen = event.position
+		if drag_active:
+			drag_now = event.position
+			queue_redraw()
+		elif brush == "cell":
+			drag_now = event.position
+			queue_redraw()
+		elif pending_link_key != "":
+			target_hover_cell = _cell_at_screen(event.position)
+			queue_redraw()
+		else:
+			_update_hover(event.position)
+		accept_event()
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			# tool pills are always active
+			for b in _brush_rects.keys():
+				if (_brush_rects[b] as Rect2).has_point(mb.position):
+					select_brush(str(b))
+					accept_event()
+					return
+			if brush == "cell":
+				if paper_rect.has_point(mb.position):
+					var hit_edge := _edge_at_screen(mb.position)
+					if hit_edge != "" and _add_adjacent_cell(hit_edge):
+						hover_key = ""
+						hover_cell_id = ""
+						accept_event()
+						return
+					var inside := _cell_at_screen(mb.position)
+					if inside != "":
+						hover_screen = mb.position
+						hover_cell_id = inside
+						_set_current_cell(inside, false)
+						accept_event()
+						return
+					drag_active = true
+					drag_start = mb.position
+					drag_now = mb.position
+					accept_event()
+				return
+			if pending_link_key != "":
+				var picked := _cell_at_screen(mb.position)
+				if picked != "":
+					_set_target(picked)
+				accept_event()
+				return
+			_update_hover(mb.position)
+			if brush == "erase":
+				if hover_key != "" and marks.has(hover_key):
+					_erase(hover_key)
+				elif hover_cell_id != "":
+					_delete_cell(hover_cell_id)
+				accept_event()
+			elif hover_key != "":
+				_activate_edge(hover_key)
+				accept_event()
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
+			if brush == "cell" and drag_active:
+				cancel_drag()
+				accept_event()
+				return
+			if pending_link_key != "":
+				cancel_target()
+				accept_event()
+				return
+			hover_screen = mb.position
+			_update_hover(mb.position)
+			if brush == "erase":
+				if hover_key != "" and marks.has(hover_key):
+					_erase(hover_key)
+				elif hover_cell_id != "":
+					_delete_cell(hover_cell_id)
+				accept_event()
+			elif hover_key != "":
+				_erase(hover_key)
+				accept_event()
+		elif not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			if drag_active:
+				var dist := drag_start.distance_to(mb.position)
+				var radius := 52.0
+				var rot := 0.0
+				if dist >= 6.0:
+					radius = clampf(dist, 22.0, 120.0)
+					rot = (mb.position - drag_start).angle() - map_rotation
+				var center := _map_point(drag_start)
+				_add_cell(center, radius, cell_sides, rot, true)
+				drag_active = false
+				_set_status("画下一格：%s · %d 条边" % ["正方形" if cell_sides == 4 else "六边形", cell_sides])
+				accept_event()
+
+
+func _process(delta: float) -> void:
+	time += delta
+	if _status_timer > 0.0:
+		_status_timer = maxf(0.0, _status_timer - delta)
+	if visible:
+		queue_redraw()
+
+
+# ---------------------------------------------------------------------------
+# Drawing
+# ---------------------------------------------------------------------------
+
+func _draw() -> void:
+	if model == null or not visible:
+		return
+	draw_rect(Rect2(0, 0, 1600, 900), Color(0.02, 0.03, 0.04, 0.74))
+	for i in range(6):
+		var r := panel_rect.grow(2.0 + i * 2.0)
+		draw_rect(r, Color(0, 0, 0, 0.035 + i * 0.008), true)
+	Art.round_rect(self, panel_rect, PAPER, Color(0.12, 0.14, 0.13, 0.9), 16, 2)
+	Art.round_rect(self, panel_rect.grow(-7), Color(0, 0, 0, 0), Color(INK, 0.25), 11, 1)
+	_draw_paper_texture()
+	_draw_header()
+	_draw_paper_grid()
+	_draw_cells()
+	_draw_marks()
+	_draw_target_picker()
+	_draw_drag_preview()
+	_draw_hover()
+	_draw_footer()
+	_draw_legend()
+	_draw_status()
+
+
+func _draw_paper_texture() -> void:
+	for s in _stains:
+		draw_circle(s["p"], s["r"], Color(0.45, 0.33, 0.18, s["a"]), true)
+	for n in _noise:
+		draw_circle(n["p"], n["r"], Color(0.20, 0.18, 0.14, n["a"]), true)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 8383
+	for i in range(35):
+		var y := rng.randf_range(panel_rect.position.y + 20, panel_rect.end.y - 20)
+		var x := rng.randf_range(panel_rect.position.x + 20, panel_rect.end.x - 220)
+		draw_line(Vector2(x, y), Vector2(x + rng.randf_range(20, 110), y + rng.randf_range(-1.5, 1.5)), Color(0.25, 0.21, 0.15, 0.02), 0.8, true)
+
+
+func _draw_header() -> void:
+	var title := "手绘地图"
+	draw_string(GameData.display(), Vector2(150, 116), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 38, INK)
+	var tw: float = GameData.display().get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 38).x
+	draw_line(Vector2(150, 130), Vector2(150 + tw + 36, 130), Color(GOLD, 0.45), 1.4, true)
+	var sub := "格子、连接与待确认，全部由你亲手画。"
+	draw_string(GameData.body(), Vector2(152, 150), sub, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(INK, 0.65))
+	Art.compass(self, Vector2(1462, 109), 23, Color(INK, 0.55))
+	if model != null and model.cells.has(current_id):
+		var c: CellData = model.cells[current_id]
+		var shape := "六边形" if c.sides == 6 else "正方形"
+		var info := "现在 · %s · %s · %d 条边" % [GameData.region_name(c.region), shape, c.sides]
+		draw_string(GameData.body(), Vector2(980, 84), info, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.55))
+		draw_string(GameData.body(), Vector2(980, 102), "已走过 %d / %d 格 · 已画 %d 格" % [visited.size(), model.order.size(), map_cells.size()], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.45))
+		draw_string(GameData.body(), Vector2(980, 120), "目标：找到 B · 画格形状：%s [Q]" % ("正方形" if cell_sides == 4 else "六边形"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.45))
+
+
+func _draw_paper_grid() -> void:
+	var r := paper_rect
+	draw_rect(r, Color(0.16, 0.22, 0.23, 0.035), true)
+	for x in range(int(r.position.x), int(r.end.x) + 1, 44):
+		draw_line(Vector2(x, r.position.y), Vector2(x, r.end.y), Color(0.15, 0.22, 0.25, 0.055), 0.8, true)
+	for y in range(int(r.position.y), int(r.end.y) + 1, 44):
+		draw_line(Vector2(r.position.x, y), Vector2(r.end.x, y), Color(0.15, 0.22, 0.25, 0.055), 0.8, true)
+	draw_rect(r, Color(INK, 0.16), false, 1.0)
+	if map_cells.is_empty() and not drag_active:
+		var hint := "地图是空白的。选「画格」，在纸上点一下就是一个格子；拖动可定大小与朝向。"
+		var w: float = GameData.body().get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+		draw_string(GameData.body(), Vector2(r.get_center().x - w * 0.5, r.get_center().y), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(INK, 0.28))
+
+
+func _draw_cells() -> void:
+	for c in map_cells:
+		var pts := _view_verts(c)
+		if pts.size() < 3:
+			continue
+		var center := _view_center(c)
+		# soft wash
+		draw_colored_polygon(pts, Color(0.28, 0.23, 0.16, 0.055))
+		# two slightly wobbly strokes, so the cell reads as hand-drawn
+		_draw_sketch_outline(pts, 0.0, Color(INK, 0.72), 1.5)
+		_draw_sketch_outline(pts, 1.1, Color(INK, 0.30), 0.9)
+		for p in pts:
+			draw_circle(p, 1.7, Color(INK, 0.55), true)
+		var cid := str(c.get("id", ""))
+		var count := _mark_count(cid)
+		if count == 0:
+			draw_circle(center + Vector2(0, 0), 7.0, Color(PAPER, 0.6), true)
+			draw_arc(center + Vector2(0, 0), 7.0, 0, TAU, 18, Color(INK, 0.35), 1.0, true)
+			Art.text_center(self, GameData.body(), "?", center, 11, Color(INK, 0.45))
+		else:
+			draw_circle(center, 3.0, Color(INK, 0.55), true)
+		if current_id != "" and str(c.get("game_cell", "")) == current_id:
+			Art.closed_poly(self, pts, Color(GOLD, 0.13), 9.0)
+			Art.closed_poly(self, pts, Color(GOLD, 0.98), 2.4)
+			var lp := center + Vector2(0, 24)
+			Art.round_rect(self, Rect2(lp - Vector2(22, 9), Vector2(44, 18)), Color(PAPER, 0.92), Color(GOLD, 0.7), 5, 1)
+			Art.text_center(self, GameData.body(), "现在", lp, 10, Color(GOLD, 0.95))
+
+
+func _draw_sketch_outline(pts: PackedVector2Array, wobble: float, col: Color, width: float) -> void:
+	for i in range(pts.size()):
+		var a := pts[i]
+		var b := pts[(i + 1) % pts.size()]
+		var dir := (b - a).normalized()
+		var nrm := Vector2(-dir.y, dir.x)
+		var seed := int(a.x * 7 + a.y * 13 + i * 19)
+		var o1 := sin(float(seed) * 0.37) * wobble
+		var o2 := sin(float(seed + 7) * 0.61) * wobble
+		var aa := a + nrm * o1
+		var bb := b + nrm * o2
+		draw_line(aa, bb, col, width, true)
+
+
+func _draw_marks() -> void:
+	for c in map_cells:
+		var cid := str(c.get("id", ""))
+		var pts := _view_verts(c)
+		for i in range(pts.size()):
+			var key := LevelModel.edge_key(cid, i)
+			var mark = marks.get(key, null)
+			var target := str(mark.get("target", "")) if mark is Dictionary else ""
+			var unsure := bool(mark.get("unsure", false)) if mark is Dictionary else false
+			var a := pts[i]
+			var b := pts[(i + 1) % pts.size()]
+			var mid := (a + b) * 0.5
+			if target == "" and not unsure:
+				draw_circle(mid, 2.8, Color(INK, 0.24), false, 1.0)
+				continue
+			if target != "":
+				var tc := _cell_by_id(target)
+				if not tc.is_empty():
+					var tp := _view_center(tc)
+					draw_line(mid, tp, Color(LINK, 0.72), 1.6, true)
+					draw_circle(mid, 4.0, Color(LINK, 0.9), true)
+					draw_circle(mid, 1.8, Color(PAPER, 0.95), true)
+					draw_circle(tp, 5.5, Color(PAPER, 0.9), true)
+					draw_arc(tp, 5.5, 0, TAU, 20, Color(LINK, 0.9), 1.6, true)
+			if unsure:
+				var inward := (_view_center(c) - mid).normalized()
+				var aa2 := a + inward * 4.0
+				var bb2 := b + inward * 4.0
+				Art.dashed_line(self, aa2, bb2, Color(AMBER, 0.88), 2.2, 6.0, 4.0, time * 9.0)
+				var p := mid + Vector2(0, -11)
+				draw_circle(p, 10.0, Color(AMBER, 0.10), true)
+				draw_circle(p, 6.5, Color(PAPER, 0.95), true)
+				draw_arc(p, 6.5, 0, TAU, 20, Color(AMBER, 0.95), 1.4, true)
+				Art.text_center(self, GameData.body(), "?", p, 10, Color(AMBER, 0.98))
+
+
+func _draw_target_picker() -> void:
+	if pending_link_key == "":
+		return
+	var parts := LevelModel.split_edge_key(pending_link_key)
+	var src_cell := _cell_by_id(str(parts[0]))
+	if not src_cell.is_empty():
+		var pts := _view_verts(src_cell)
+		var i := int(parts[1])
+		if i >= 0 and i < pts.size():
+			var a := pts[i]
+			var b := pts[(i + 1) % pts.size()]
+			draw_line(a, b, Color(GOLD, 0.22), 12.0, true)
+			draw_line(a, b, Color(GOLD, 0.95), 2.6, true)
+			if target_hover_cell != "":
+				var tc := _cell_by_id(target_hover_cell)
+				if not tc.is_empty():
+					Art.dashed_line(self, (a + b) * 0.5, _view_center(tc), Color(GOLD, 0.42), 1.4, 5.0, 5.0, time * 8.0)
+	for c in map_cells:
+		var cid := str(c.get("id", ""))
+		var p := _view_center(c)
+		var strong: bool = cid == target_hover_cell
+		draw_arc(p, 12.0 if strong else 8.0, 0, TAU, 24, Color(GOLD, 0.95 if strong else 0.35), 2.0 if strong else 1.0, true)
+		if strong:
+			draw_circle(p, 3.5, Color(GOLD, 0.9), true)
+	var text := "选择这条边通向的已画格子 · 右键 / Esc 取消"
+	var tw: float = GameData.body().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+	var box := Rect2(Vector2(800 - tw * 0.5 - 20, 690), Vector2(tw + 40, 34))
+	Art.round_rect(self, box, Color(0.95, 0.89, 0.76, 0.96), Color(AMBER, 0.75), 8, 1)
+	draw_string(GameData.body(), box.position + Vector2(20, 23), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(INK, 0.9))
+
+
+func _draw_drag_preview() -> void:
+	if not drag_active:
+		return
+	var dist := drag_start.distance_to(drag_now)
+	var radius := 52.0
+	var rot := map_rotation
+	if dist >= 6.0:
+		radius = clampf(dist, 22.0, 120.0)
+		rot = (drag_now - drag_start).angle()
+	var temp := {
+		"id": "preview",
+		"center": [drag_start.x, drag_start.y],
+		"radius": radius,
+		"rotation": rot,
+		"sides": cell_sides,
+	}
+	var pts := _cell_verts(temp)
+	draw_colored_polygon(pts, Color(GOLD, 0.06))
+	Art.closed_poly(self, pts, Color(GOLD, 0.75), 1.6)
+	for p in pts:
+		draw_circle(p, 2.0, Color(GOLD, 0.7), true)
+	var label := "%s · %d 点" % ["正方形" if cell_sides == 4 else "六边形", cell_sides]
+	Art.text_center(self, GameData.body(), label, drag_start + Vector2(0, -radius - 16), 11, Color(GOLD, 0.85))
+	Art.text_center(self, GameData.body(), "松手放置", drag_start + Vector2(0, radius + 18), 10, Color(INK, 0.45))
+
+
+func _draw_hover() -> void:
+	if brush == "cell" or pending_link_key != "" or hover_key == "":
+		return
+	var parts := LevelModel.split_edge_key(hover_key)
+	var c := _cell_by_id(str(parts[0]))
+	if c.is_empty():
+		return
+	var pts := _view_verts(c)
+	var i := int(parts[1])
+	if i < 0 or i >= pts.size():
+		return
+	var a := pts[i]
+	var b := pts[(i + 1) % pts.size()]
+	draw_line(a, b, Color(GOLD, 0.18), 11.0, true)
+	draw_line(a, b, Color(GOLD, 0.95), 2.4, true)
+	var mark = marks.get(hover_key, null)
+	var target := str(mark.get("target", "")) if mark is Dictionary else ""
+	var unsure := bool(mark.get("unsure", false)) if mark is Dictionary else false
+	var title := ""
+	if target != "":
+		var tc := _cell_by_id(target)
+		title = "边 %d · 已连接 → 已画格" % (i + 1) if not tc.is_empty() else "边 %d · 已连接" % (i + 1)
+		if unsure:
+			title += " · 待确认"
+	elif unsure:
+		title = "边 %d · 待确认：与预期不符" % (i + 1)
+	else:
+		title = "边 %d · 尚未标注" % (i + 1)
+	var tw: float = GameData.body().get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	var size := Vector2(tw + 22, 28)
+	var p := hover_screen + Vector2(18, 18)
+	if p.x + size.x > 1510:
+		p.x = hover_screen.x - size.x - 12
+	if p.y + size.y > 720:
+		p.y = hover_screen.y - size.y - 12
+	Art.round_rect(self, Rect2(p, size), Color(0.14, 0.15, 0.13, 0.94), Color(GOLD, 0.45), 6, 1)
+	draw_string(GameData.body(), p + Vector2(11, 19), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.95, 0.91, 0.80, 0.95))
+
+
+func _draw_footer() -> void:
+	draw_line(Vector2(150, 744), Vector2(1450, 744), Color(INK, 0.18), 1.0, true)
+	var labels := {"cell": "画格", "link": "连接", "unsure": "待确认", "erase": "擦除"}
+	var icons := {"cell": "✎", "link": "—○", "unsure": "?", "erase": "✕"}
+	var keys := ["1", "2", "3", "4"]
+	var idx := 0
+	for b in ["cell", "link", "unsure", "erase"]:
+		var r: Rect2 = _brush_rects[b]
+		var active: bool = brush == str(b)
+		var bg: Color = Color(INK, 0.08) if not active else Color(GOLD, 0.14)
+		var bd: Color = Color(INK, 0.22) if not active else Color(GOLD, 0.85)
+		Art.round_rect(self, r, bg, bd, 8, 2 if active else 1)
+		var col: Color = LINK if str(b) == "link" else (AMBER if str(b) == "unsure" else INK)
+		draw_string(GameData.body(), r.position + Vector2(10, 25), icons[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(col, 0.9))
+		draw_string(GameData.body(), r.position + Vector2(36, 25), labels[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(col, 0.88))
+		draw_string(GameData.mono(), r.position + Vector2(r.size.x - 16, 25), keys[idx], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(INK, 0.45))
+		idx += 1
+	var hint := "画格：点现有格边＝贴邻；空白处点一下＝画格，拖动定大小/朝向；Q 切换六/方　·　连接：点边，再点已画格子"
+	draw_string(GameData.body(), Vector2(700, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
+	draw_string(GameData.body(), Vector2(700, 810), "点已画格子＝标为本格；R 标记/取消。擦除：点有标记的边删标记；点格内或无标记边删格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
+	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
+
+
+func _draw_legend() -> void:
+	var base := Vector2(980, 140)
+	var hex_icon := PackedVector2Array()
+	for i in range(6):
+		var a := TAU * float(i) / 6.0
+		hex_icon.append(base + Vector2(cos(a), sin(a)) * 6.5)
+	Art.closed_poly(self, hex_icon, Color(INK, 0.7), 1.0)
+	draw_string(GameData.body(), base + Vector2(14, 5), "手绘格", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.55))
+	draw_circle(base + Vector2(94, 0), 3.2, Color(PAPER, 0.6), true)
+	draw_arc(base + Vector2(94, 0), 3.2, 0, TAU, 14, Color(INK, 0.45), 1.0, true)
+	draw_string(GameData.body(), base + Vector2(105, 5), "未标注", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.55))
+	draw_line(base + Vector2(174, -3), base + Vector2(197, -3), Color(LINK, 0.8), 1.8, true)
+	draw_circle(base + Vector2(197, -3), 3.4, Color(PAPER, 0.9), true)
+	draw_arc(base + Vector2(197, -3), 3.4, 0, TAU, 14, Color(LINK, 0.85), 1.2, true)
+	draw_string(GameData.body(), base + Vector2(207, 5), "连接", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(LINK, 0.85))
+	draw_line(base + Vector2(268, -3), base + Vector2(294, -3), Color(AMBER, 0.8), 2.4, true)
+	draw_circle(base + Vector2(281, -8), 5.5, Color(PAPER, 0.9), true)
+	Art.text_center(self, GameData.body(), "?", base + Vector2(281, -8), 9, Color(AMBER, 0.95))
+	draw_string(GameData.body(), base + Vector2(302, 5), "待确认", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(AMBER, 0.85))
+
+
+func _draw_status() -> void:
+	if _status_timer <= 0.0 or _status_text == "":
+		return
+	var tw: float = GameData.body().get_string_size(_status_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+	var p := Vector2(800 - tw * 0.5 - 14, 156 + 556 - 32)
+	Art.round_rect(self, Rect2(p, Vector2(tw + 28, 24)), Color(PAPER, 0.92), Color(INK, 0.2), 6, 1)
+	draw_string(GameData.body(), p + Vector2(14, 17), _status_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.7))
