@@ -573,7 +573,7 @@ func _shared_edge(a: Vector2, b: Vector2, exclude_id: String) -> Dictionary:
 	for c in map_cells:
 		if str(c.get("id", "")) == exclude_id:
 			continue
-		var pts := _view_verts(c)
+		var pts := _cell_verts(c)
 		for i in range(pts.size()):
 			var c0 := pts[i]
 			var c1 := pts[(i + 1) % pts.size()]
@@ -587,7 +587,7 @@ func _add_adjacent_cell(edge_key_text: String) -> bool:
 	var src := _cell_by_id(str(parts[0]))
 	if src.is_empty():
 		return false
-	var pts := _view_verts(src)
+	var pts := _cell_verts(src)
 	var i := int(parts[1])
 	if i < 0 or i >= pts.size():
 		return false
@@ -596,20 +596,44 @@ func _add_adjacent_cell(edge_key_text: String) -> bool:
 	if not _shared_edge(a, b, str(parts[0])).is_empty():
 		_set_status("这条边已经有相邻格了")
 		return true
-	if a.distance_to(b) < 4.0:
+	var edge_len := a.distance_to(b)
+	if edge_len < 4.0:
 		return false
-	# A neighbour of the same shape, same rotation and same radius is exactly
-	# the reflection of the centre across the clicked edge. This keeps the
-	# clicked edge shared and keeps the new cell's edge frame consistent.
-	var n := int(src.get("sides", cell_sides))
-	var r := float(src.get("radius", 52.0))
 	var mid := (a + b) * 0.5
-	var src_center_view := _view_center(src)
-	var new_center_view := src_center_view + (mid - src_center_view) * 2.0
-	var src_rot := float(src.get("rotation", _current_frame_rotation()))
+	var src_center := _cell_center(src)
+	var outward := (mid - src_center).normalized()
+	if outward.length_squared() < 0.5:
+		outward = Vector2.DOWN
 	var will_be_current := current_id != "" and _cell_for_game(current_id).is_empty()
-	var raw_center := new_center_view if will_be_current else _map_point(new_center_view)
-	_add_cell(raw_center, r, n, src_rot, true)
+	var n := 0
+	var r := 0.0
+	var rot := 0.0
+	if will_be_current:
+		# The new cell becomes the map representation of the cell the player is
+		# standing in, so use that game cell's shape. Its first edge is laid on
+		# the clicked edge (directed outward), so it shares the edge exactly.
+		n = cell_sides
+		if model != null and model.cells.has(current_id):
+			n = model.cells[current_id].sides
+		r = edge_len / (2.0 * sin(PI / float(n)))
+		var base := {
+			"center": [0.0, 0.0],
+			"radius": r,
+			"rotation": 0.0,
+			"sides": n,
+		}
+		var bpts := _cell_verts(base)
+		if bpts.size() >= 2:
+			rot = wrapf((a - b).angle() - (bpts[1] - bpts[0]).angle(), -PI, PI)
+	else:
+		# A normal neighbouring sketch keeps the clicked cell's shape, size and
+		# edge frame, so the shared edge and edge numbering stay exact.
+		n = int(src.get("sides", cell_sides))
+		r = float(src.get("radius", 52.0))
+		rot = float(src.get("rotation", _current_frame_rotation()))
+	var apothem := r * cos(PI / float(n))
+	var new_center := mid + outward * apothem
+	_add_cell(new_center, r, n, rot, true)
 	_set_status("贴边画下相邻格：%s · %d 条边" % ["正方形" if n == 4 else "六边形", n])
 	return true
 
