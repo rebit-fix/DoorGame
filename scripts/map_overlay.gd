@@ -19,10 +19,15 @@ var visited: Dictionary = {}
 var scene_rotation: float = 0.0
 var map_rotation: float = 0.0
 var _map_pivot: Vector2 = Vector2(800, 450)
+## Multiple drawn cells can represent the same current game cell. This is the
+## one used to align the whole drawing's rotation (the last one marked).
+var _current_anchor_id: String = ""
 ## Player-drawn map cells. Plain dictionaries so they round-trip through JSON:
 ## { "id": "m1", "center": [x, y], "radius": 52.0, "rotation": 0.0,
 ##   "sides": 6, "game_cell": "w1" }
 ## game_cell is optional: it links a drawn cell to the real game cell it means.
+## Several drawn cells may link to the same game cell; they are all highlighted.
+## The most recently marked one anchors the drawing's rotation.
 var map_cells: Array = []
 var marks: Dictionary = {}
 
@@ -93,6 +98,10 @@ func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: D
 	if model != null and model.cells.has(cid):
 		cell_sides = model.cells[cid].sides
 	_clean_cells()
+	if _current_anchor_id != "":
+		var anchor := _cell_by_id(_current_anchor_id)
+		if anchor.is_empty() or str(anchor.get("game_cell", "")) != cid:
+			_current_anchor_id = ""
 	_next_id = 1
 	for c in map_cells:
 		var n := int(str(c.get("id", "m0")).trim_prefix("m"))
@@ -111,7 +120,7 @@ func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: D
 func _refresh_view_rotation() -> void:
 	if model == null or current_id == "" or not model.cells.has(current_id):
 		return
-	var c := _cell_for_game(current_id)
+	var c := _anchor_cell_for_game()
 	if c.is_empty():
 		return
 	var pts := _cell_verts(c)
@@ -434,6 +443,17 @@ func _cell_for_game(game_cell_id: String) -> Dictionary:
 	return {}
 
 
+func _anchor_cell_for_game() -> Dictionary:
+	if _current_anchor_id != "":
+		var a := _cell_by_id(_current_anchor_id)
+		if not a.is_empty() and str(a.get("game_cell", "")) == current_id:
+			return a
+	var c := _cell_for_game(current_id)
+	if not c.is_empty():
+		_current_anchor_id = str(c.get("id", ""))
+	return c
+
+
 func _set_current_cell(cid: String, toggle: bool) -> void:
 	if cid == "" or current_id == "":
 		return
@@ -441,14 +461,15 @@ func _set_current_cell(cid: String, toggle: bool) -> void:
 	if c.is_empty():
 		return
 	var already: bool = str(c.get("game_cell", "")) == current_id
-	for cc in map_cells:
-		if str(cc.get("game_cell", "")) == current_id:
-			cc["game_cell"] = ""
-	if not (toggle and already):
-		c["game_cell"] = current_id
-		_set_status("已将这一格标为当前格")
+	if toggle and already:
+		c["game_cell"] = ""
+		if _current_anchor_id == cid:
+			_current_anchor_id = ""
+		_set_status("已取消这个格子的当前标记")
 	else:
-		_set_status("已取消当前格标记")
+		c["game_cell"] = current_id
+		_current_anchor_id = cid
+		_set_status("已将这一格标为当前格（同一个游戏格可标多个）")
 	_refresh_view_rotation()
 	if hover_screen != Vector2.ZERO:
 		_update_hover(hover_screen)
@@ -476,6 +497,9 @@ func _delete_cell(cid: String) -> void:
 		var v = marks[key]
 		if str(parts[0]) == cid or (v is Dictionary and str(v.get("target", "")) == cid):
 			marks.erase(key)
+	if _current_anchor_id == cid:
+		_current_anchor_id = ""
+		_refresh_view_rotation()
 	_changed("erase", false)
 	_set_status("已删除手绘格")
 
@@ -1028,7 +1052,7 @@ func _draw_footer() -> void:
 		idx += 1
 	var hint := "画格：点格边＝贴邻；空白点一下＝画格，拖动定大小/朝向　·　连接：点一条边，再点另一格的边＝同一条边"
 	draw_string(GameData.body(), Vector2(700, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
-	draw_string(GameData.body(), Vector2(700, 810), "点已画格子＝标为本格；R 标记/取消。擦除：点有标记的边删标记；点格内或无标记边删格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
+	draw_string(GameData.body(), Vector2(700, 810), "点格内＝标为本格（同一格可多个）；R 标记/取消。擦除：点标记边删标记；点格内/无边删格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
 
 
