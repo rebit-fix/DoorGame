@@ -14,16 +14,17 @@ const GOLD := Color("#9a712f")
 var model: LevelModel
 var current_id: String = ""
 var visited: Dictionary = {}
-## Rotation of the current game cell in the scene. Each drawn cell that
-## represents the current game cell is rotated in place so its edges point the
-## same way as the scene's current cell. The rest of the drawing never rotates.
+## Rotation of the current game cell in the scene. The hand-drawn map rotates
+## as a whole around the current drawn cell so its edges match the scene.
 var scene_rotation: float = 0.0
+var map_rotation: float = 0.0
+var _map_pivot: Vector2 = Vector2(800, 450)
 ## Player-drawn map cells. Plain dictionaries so they round-trip through JSON:
 ## { "id": "m1", "center": [x, y], "radius": 52.0, "rotation": 0.0,
 ##   "sides": 6, "game_cell": "w1" }
 ## game_cell is optional: it links a drawn cell to the real game cell it means.
-## Several drawn cells may link to the same game cell; all of them are aligned
-## and highlighted, but no other drawn cell moves.
+## Several drawn cells may link to the same game cell; all of them share the
+## map's edge frame and are highlighted. The whole drawing rotates rigidly.
 var map_cells: Array = []
 var marks: Dictionary = {}
 
@@ -98,29 +99,35 @@ func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: D
 	for c in map_cells:
 		var n := int(str(c.get("id", "m0")).trim_prefix("m"))
 		_next_id = maxi(_next_id, n + 1)
-	_align_current_cells()
+	if map_cells.is_empty():
+		map_rotation = 0.0
+		_map_pivot = paper_rect.get_center()
+	_refresh_view_rotation()
 	queue_redraw()
 
 
-## In-place alignment: every drawn cell that represents the current game cell
-## gets its own rotation adjusted so its first edge points the same way as the
-## scene's current cell first edge. No other drawn cell is rotated or moved.
-func _align_current_cells() -> void:
+## All drawn cells that represent the current game cell share one edge frame:
+## they are given the same stored rotation, so their edge numbers point the same
+## way. The whole drawing is then rotated rigidly so that frame matches the
+## scene's current cell edge directions.
+func _refresh_view_rotation() -> void:
 	if model == null or current_id == "" or not model.cells.has(current_id):
 		return
+	var ref := _cell_for_game(current_id)
+	if ref.is_empty():
+		return
+	var ref_rot := float(ref.get("rotation", 0.0))
+	for c in map_cells:
+		if str(c.get("game_cell", "")) == current_id:
+			c["rotation"] = ref_rot
+	var pts := _cell_verts(ref)
+	if pts.size() < 2:
+		return
+	var drawn_edge := (pts[1] - pts[0]).angle()
 	var game: CellData = model.cells[current_id]
 	var target_edge := game.edge_angle(0) + scene_rotation
-	for c in map_cells:
-		if str(c.get("game_cell", "")) != current_id:
-			continue
-		var pts := _cell_verts(c)
-		if pts.size() < 2:
-			continue
-		var drawn_edge := (pts[1] - pts[0]).angle()
-		var delta := wrapf(target_edge - drawn_edge, -PI, PI)
-		if absf(delta) < 0.000001:
-			continue
-		c["rotation"] = wrapf(float(c.get("rotation", 0.0)) + delta, -PI, PI)
+	_map_pivot = _cell_center(ref)
+	map_rotation = wrapf(target_edge - drawn_edge, -PI, PI)
 
 
 func open() -> void:
@@ -360,22 +367,31 @@ func _cell_edges(c: Dictionary) -> Array:
 	return out
 
 
-## The drawing is no longer rotated as a whole. Each cell's stored rotation is
-## aligned in place, so raw paper coordinates and screen coordinates match.
+## The drawing is rotated as one rigid sheet around the current drawn cell.
+## These helpers map raw paper coordinates to what is actually shown on screen.
 func _view_point(p: Vector2) -> Vector2:
-	return p
+	if absf(map_rotation) < 0.000001:
+		return p
+	return _map_pivot + (p - _map_pivot).rotated(map_rotation)
 
 
 func _view_center(c: Dictionary) -> Vector2:
-	return _cell_center(c)
+	return _view_point(_cell_center(c))
 
 
 func _view_verts(c: Dictionary) -> PackedVector2Array:
-	return _cell_verts(c)
+	if absf(map_rotation) < 0.000001:
+		return _cell_verts(c)
+	var out := PackedVector2Array()
+	for p in _cell_verts(c):
+		out.append(_view_point(p))
+	return out
 
 
 func _map_point(screen: Vector2) -> Vector2:
-	return screen
+	if absf(map_rotation) < 0.000001:
+		return screen
+	return _map_pivot + (screen - _map_pivot).rotated(-map_rotation)
 
 
 func _clean_cells() -> void:
@@ -410,7 +426,7 @@ func _add_cell(center: Vector2, radius: float, sides: int, rotation: float, asso
 		"game_cell": game_cell,
 	})
 	if game_cell != "":
-		_align_current_cells()
+		_refresh_view_rotation()
 	_changed("cell", false)
 	return cid
 
@@ -422,6 +438,15 @@ func _cell_for_game(game_cell_id: String) -> Dictionary:
 		if str(c.get("game_cell", "")) == game_cell_id:
 			return c
 	return {}
+
+
+func _current_frame_rotation() -> float:
+	if current_id == "":
+		return 0.0
+	var ref := _cell_for_game(current_id)
+	if not ref.is_empty():
+		return float(ref.get("rotation", 0.0))
+	return 0.0
 
 
 func _set_current_cell(cid: String, toggle: bool) -> void:
@@ -436,8 +461,8 @@ func _set_current_cell(cid: String, toggle: bool) -> void:
 		_set_status("已取消这个格子的当前标记")
 	else:
 		c["game_cell"] = current_id
-		_align_current_cells()
 		_set_status("已将这一格标为当前格（同一个游戏格可标多个）")
+	_refresh_view_rotation()
 	if hover_screen != Vector2.ZERO:
 		_update_hover(hover_screen)
 	_changed("cell", false)
@@ -464,6 +489,7 @@ func _delete_cell(cid: String) -> void:
 		var v = marks[key]
 		if str(parts[0]) == cid or (v is Dictionary and str(v.get("target", "")) == cid):
 			marks.erase(key)
+	_refresh_view_rotation()
 	_changed("erase", false)
 	_set_status("已删除手绘格")
 
@@ -547,7 +573,7 @@ func _shared_edge(a: Vector2, b: Vector2, exclude_id: String) -> Dictionary:
 	for c in map_cells:
 		if str(c.get("id", "")) == exclude_id:
 			continue
-		var pts := _cell_verts(c)
+		var pts := _view_verts(c)
 		for i in range(pts.size()):
 			var c0 := pts[i]
 			var c1 := pts[(i + 1) % pts.size()]
@@ -561,7 +587,7 @@ func _add_adjacent_cell(edge_key_text: String) -> bool:
 	var src := _cell_by_id(str(parts[0]))
 	if src.is_empty():
 		return false
-	var pts := _cell_verts(src)
+	var pts := _view_verts(src)
 	var i := int(parts[1])
 	if i < 0 or i >= pts.size():
 		return false
@@ -570,22 +596,20 @@ func _add_adjacent_cell(edge_key_text: String) -> bool:
 	if not _shared_edge(a, b, str(parts[0])).is_empty():
 		_set_status("这条边已经有相邻格了")
 		return true
-	var edge_len := a.distance_to(b)
-	if edge_len < 4.0:
+	if a.distance_to(b) < 4.0:
 		return false
-	var n := cell_sides
-	var half := PI / float(n)
-	var r := edge_len / (2.0 * sin(half))
-	var apothem := r * cos(half)
+	# A neighbour of the same shape, same rotation and same radius is exactly
+	# the reflection of the centre across the clicked edge. This keeps the
+	# clicked edge shared and keeps the new cell's edge frame consistent.
+	var n := int(src.get("sides", cell_sides))
+	var r := float(src.get("radius", 52.0))
 	var mid := (a + b) * 0.5
-	var src_center := _cell_center(src)
-	var outward := (mid - src_center).normalized()
-	if outward.length_squared() < 0.5:
-		outward = Vector2.DOWN
-	var new_center := mid + outward * apothem
-	var off := PI * 0.25 if n == 4 else 0.0
-	var rot := (a - new_center).angle() - off
-	_add_cell(new_center, r, n, rot, true)
+	var src_center_view := _view_center(src)
+	var new_center_view := src_center_view + (mid - src_center_view) * 2.0
+	var src_rot := float(src.get("rotation", _current_frame_rotation()))
+	var will_be_current := current_id != "" and _cell_for_game(current_id).is_empty()
+	var raw_center := new_center_view if will_be_current else _map_point(new_center_view)
+	_add_cell(raw_center, r, n, src_rot, true)
 	_set_status("贴边画下相邻格：%s · %d 条边" % ["正方形" if n == 4 else "六边形", n])
 	return true
 
@@ -683,12 +707,11 @@ func _gui_input(event: InputEvent) -> void:
 			if drag_active:
 				var dist := drag_start.distance_to(mb.position)
 				var radius := 52.0
-				var rot := 0.0
 				if dist >= 6.0:
 					radius = clampf(dist, 22.0, 120.0)
-					rot = (mb.position - drag_start).angle()
-				var center := _map_point(drag_start)
-				_add_cell(center, radius, cell_sides, rot, true)
+				var will_be_current := current_id != "" and _cell_for_game(current_id).is_empty()
+				var center := drag_start if will_be_current else _map_point(drag_start)
+				_add_cell(center, radius, cell_sides, _current_frame_rotation(), true)
 				drag_active = false
 				_set_status("画下一格：%s · %d 条边" % ["正方形" if cell_sides == 4 else "六边形", cell_sides])
 				accept_event()
@@ -767,7 +790,7 @@ func _draw_paper_grid() -> void:
 		draw_line(Vector2(r.position.x, y), Vector2(r.end.x, y), Color(0.15, 0.22, 0.25, 0.055), 0.8, true)
 	draw_rect(r, Color(INK, 0.16), false, 1.0)
 	if map_cells.is_empty() and not drag_active:
-		var hint := "地图是空白的。选「画格」，在纸上点一下就是一个格子；拖动可定大小与朝向。"
+		var hint := "地图是空白的。选「画格」，在纸上点一下就是一个格子；拖动只定大小，朝向自动跟随地图。"
 		var w: float = GameData.body().get_string_size(hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
 		draw_string(GameData.body(), Vector2(r.get_center().x - w * 0.5, r.get_center().y), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(INK, 0.28))
 
@@ -927,10 +950,23 @@ func _draw_drag_preview() -> void:
 		return
 	var dist := drag_start.distance_to(drag_now)
 	var radius := 52.0
-	var rot := 0.0
 	if dist >= 6.0:
 		radius = clampf(dist, 22.0, 120.0)
-		rot = (drag_now - drag_start).angle()
+	var rot := _current_frame_rotation() + map_rotation
+	var will_be_current := current_id != "" and _cell_for_game(current_id).is_empty()
+	if will_be_current and model != null and current_id != "" and model.cells.has(current_id):
+		var base := {
+			"id": "preview-base",
+			"center": [drag_start.x, drag_start.y],
+			"radius": radius,
+			"rotation": 0.0,
+			"sides": cell_sides,
+		}
+		var bpts := _cell_verts(base)
+		if bpts.size() >= 2:
+			var base_edge := (bpts[1] - bpts[0]).angle()
+			var game: CellData = model.cells[current_id]
+			rot = wrapf(game.edge_angle(0) + scene_rotation - base_edge, -PI, PI)
 	var temp := {
 		"id": "preview",
 		"center": [drag_start.x, drag_start.y],
@@ -1014,7 +1050,7 @@ func _draw_footer() -> void:
 		draw_string(GameData.body(), r.position + Vector2(36, 25), labels[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(col, 0.88))
 		draw_string(GameData.mono(), r.position + Vector2(r.size.x - 16, 25), keys[idx], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(INK, 0.45))
 		idx += 1
-	var hint := "画格：点格边＝贴邻；空白点一下＝画格，拖动定大小/朝向　·　连接：点一条边，再点另一格的边＝同一条边"
+	var hint := "画格：点格边＝贴邻；空白点一下＝画格，拖动定大小（朝向自动）　·　连接：点一条边，再点另一格的边＝同一条边"
 	draw_string(GameData.body(), Vector2(700, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
 	draw_string(GameData.body(), Vector2(700, 810), "点格内＝标为本格（同一格可多个）；R 标记/取消。擦除：点标记边删标记；点格内/无边删格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
