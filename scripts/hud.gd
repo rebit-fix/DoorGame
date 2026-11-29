@@ -365,7 +365,7 @@ func _build_pause_overlay() -> void:
 	v.add_child(_control_row("Tab / M", "呼出半透明手绘地图"))
 	v.add_child(_control_row("空格 / 1–4", "地图工具：画格 / 连接 / 待确认 / 擦除"))
 	v.add_child(_control_row("画格", "点边贴邻 / 空白点一下即画；拖动定大小；Q 切换六/方"))
-	v.add_child(_control_row("连接", "先点边，再点一个已画的格子"))
+	v.add_child(_control_row("连接", "先点一条边，再点另一格的边＝同一条边"))
 	v.add_child(_control_row("R / 点格内", "标记或取消本格"))
 	v.add_child(_control_row("擦除 / Esc", "点边删标记 / 点格内删格；Esc 返回"))
 	var gap2 := Control.new()

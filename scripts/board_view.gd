@@ -27,6 +27,19 @@ var layout_rotation: float = 0.0
 var _pending_orientation: float = 0.0
 var _has_pending_orientation: bool = false
 
+## The cell we just came from. It stays attached across the edge we entered, so
+## the previous and current cell keep exactly the same relative placement while
+## the camera moves.
+var _trail_id: String = ""
+var _trail_center: Vector2 = Vector2.ZERO
+var _trail_rot: float = 0.0
+var _trail_edge: int = -1
+var _pending_trail_id: String = ""
+var _pending_trail_center: Vector2 = Vector2.ZERO
+var _pending_trail_rot: float = 0.0
+var _pending_trail_edge: int = -1
+var _has_pending_trail: bool = false
+
 var _walking: bool = false
 var _walk_pts: PackedVector2Array = PackedVector2Array()
 var _walk_cum: PackedFloat32Array = PackedFloat32Array()
@@ -57,6 +70,15 @@ func setup(level: LevelModel) -> void:
 	layout_rotation = 0.0
 	_pending_orientation = 0.0
 	_has_pending_orientation = false
+	_trail_id = ""
+	_trail_center = Vector2.ZERO
+	_trail_rot = 0.0
+	_trail_edge = -1
+	_pending_trail_id = ""
+	_pending_trail_center = Vector2.ZERO
+	_pending_trail_rot = 0.0
+	_pending_trail_edge = -1
+	_has_pending_trail = false
 	_walking = false
 	hover_edge = -1
 	hover_cell = ""
@@ -74,6 +96,17 @@ func set_current(cid: String, instant: bool = true) -> void:
 		_has_pending_orientation = false
 	else:
 		layout_rotation = 0.0
+	if _has_pending_trail:
+		_trail_id = _pending_trail_id
+		_trail_center = _pending_trail_center
+		_trail_rot = _pending_trail_rot
+		_trail_edge = _pending_trail_edge
+		_has_pending_trail = false
+	else:
+		_trail_id = ""
+		_trail_center = Vector2.ZERO
+		_trail_rot = 0.0
+		_trail_edge = -1
 	if instant:
 		_walking = false
 	hover_edge = -1
@@ -118,10 +151,34 @@ func _build_layout() -> void:
 		"verts": PackedVector2Array(),
 		"center": Vector2.ZERO,
 		"cell": cur,
+		"hidden": false,
 	}
 	for v in cur.vertices:
 		cur_tile.verts.append((v - cur.center).rotated(layout_rotation))
 	_tiles.append(cur_tile)
+
+	# Keep the cell we just left attached across the edge we came through. Its
+	# transform is the exact reverse of the transform it had in the old scene,
+	# so the two cells do not move relative to each other during the transition.
+	var trail_idx := -1
+	if _trail_id != "" and model.cells.has(_trail_id) and _trail_edge >= 0 and _trail_edge < cur.sides:
+		var tcell: CellData = model.cells[_trail_id]
+		var tverts := PackedVector2Array()
+		for v in tcell.vertices:
+			tverts.append((v - tcell.center).rotated(_trail_rot) + _trail_center)
+		_tiles.append({
+			"cid": _trail_id,
+			"role": "trail",
+			"source_edge": -1,
+			"attach_edge": _trail_edge,
+			"attach_rot": _trail_rot,
+			"verts": tverts,
+			"center": _trail_center,
+			"cell": tcell,
+			"hidden": false,
+			"is_trail": true,
+		})
+		trail_idx = _tiles.size() - 1
 
 	for i in range(cur.sides):
 		var nid := model.neighbor(current_id, i)
@@ -145,26 +202,49 @@ func _build_layout() -> void:
 				best_j = j
 				best_rot = rot
 				best_trans = trans
-		var verts := PackedVector2Array()
-		for v in n.vertices:
-			verts.append((v - n.center).rotated(best_rot) + best_trans)
-		_tiles.append({
-			"cid": nid,
-			"role": "neighbor",
-			"source_edge": i,
-			"attach_edge": best_j,
-			"attach_rot": best_rot,
-			"verts": verts,
-			"center": best_trans,
-			"cell": n,
-		})
+		var is_entry := i == _trail_edge and trail_idx >= 0
+		var view_idx := -1
+		var walk_idx := -1
+		if is_entry and nid == _trail_id:
+			# The cell behind us is also this edge's logical neighbour, so one
+			# tile serves both the visual trail and the walk target.
+			var tt: Dictionary = _tiles[trail_idx]
+			tt["attach_rot"] = _trail_rot
+			tt["attach_edge"] = _trail_edge
+			view_idx = trail_idx
+			walk_idx = trail_idx
+		else:
+			var verts := PackedVector2Array()
+			for v in n.vertices:
+				verts.append((v - n.center).rotated(best_rot) + best_trans)
+			_tiles.append({
+				"cid": nid,
+				"role": "neighbor",
+				"source_edge": i,
+				"attach_edge": best_j,
+				"attach_rot": best_rot,
+				"verts": verts,
+				"center": best_trans,
+				"cell": n,
+				"hidden": is_entry,
+			})
+			var idx := _tiles.size() - 1
+			if is_entry:
+				# The physical slot shows the trail cell, but the exit still
+				# leads to this logical neighbour.
+				view_idx = trail_idx
+				walk_idx = idx
+			else:
+				view_idx = idx
+				walk_idx = idx
 		_edge_slots.append({
 			"i": i,
 			"key": LevelModel.edge_key(current_id, i),
 			"a": p0,
 			"b": p1,
 			"mid": (p0 + p1) * 0.5,
-			"tile_index": _tiles.size() - 1,
+			"view_index": view_idx,
+			"walk_index": walk_idx,
 		})
 
 
@@ -216,6 +296,8 @@ func pick_edge(p: Vector2) -> int:
 
 func start_walk_edge(edge: int, dur: float = 0.3) -> void:
 	_walking = false
+	_has_pending_orientation = false
+	_has_pending_trail = false
 	var slot_found = null
 	for slot in _edge_slots:
 		if int(slot.i) == edge:
@@ -223,12 +305,17 @@ func start_walk_edge(edge: int, dur: float = 0.3) -> void:
 			break
 	if slot_found == null:
 		return
-	var target_idx := int(slot_found.tile_index)
+	var target_idx := int(slot_found.walk_index)
 	if target_idx < 0 or target_idx >= _tiles.size():
 		return
 	var target: Dictionary = _tiles[target_idx]
 	_pending_orientation = float(target.get("attach_rot", 0.0))
 	_has_pending_orientation = true
+	_pending_trail_id = current_id
+	_pending_trail_center = -target.center
+	_pending_trail_rot = layout_rotation
+	_pending_trail_edge = int(target.get("attach_edge", -1))
+	_has_pending_trail = true
 	_walk_pts = PackedVector2Array([Vector2.ZERO, slot_found.mid, target.center])
 	_walk_cum = PackedFloat32Array([0.0])
 	_walk_total = 0.0
@@ -328,7 +415,10 @@ func _draw() -> void:
 	_draw_tile_shadows()
 	var ordered: Array = []
 	for i in range(1, _tiles.size()):
-		ordered.append(_tiles[i])
+		var tile: Dictionary = _tiles[i]
+		if bool(tile.get("hidden", false)):
+			continue
+		ordered.append(tile)
 	if not _tiles.is_empty():
 		ordered.append(_tiles[0])
 	for tile in ordered:
@@ -356,6 +446,8 @@ func _draw_scene_glow() -> void:
 func _draw_tile_shadows() -> void:
 	for i in range(1, _tiles.size()):
 		var tile: Dictionary = _tiles[i]
+		if bool(tile.get("hidden", false)):
+			continue
 		var pts := _to_screen_pts(tile.verts)
 		var sh := PackedVector2Array()
 		for p in pts:
@@ -538,7 +630,7 @@ func _draw_hover() -> void:
 	for slot in _edge_slots:
 		if int(slot.i) != hover_edge:
 			continue
-		var idx := int(slot.tile_index)
+		var idx := int(slot.view_index)
 		if idx >= 0 and idx < _tiles.size():
 			var npts := _to_screen_pts((_tiles[idx] as Dictionary).verts)
 			Art.closed_poly(self, npts, Color(1.0, 0.83, 0.47, 0.42), 1.8)

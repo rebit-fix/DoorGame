@@ -222,11 +222,17 @@ func _apply_save(data: Dictionary) -> void:
 			var raw = raw_marks[key]
 			if raw is Dictionary:
 				var target := str(raw.get("target", ""))
+				var target_edge := int(raw.get("target_edge", -1))
 				var unsure := bool(raw.get("unsure", false))
-				if target != "" and _find_map_cell(target).is_empty():
+				var target_cell := _find_map_cell(target)
+				if target != "" and target_cell.is_empty():
 					target = ""
+				if target == "":
+					target_edge = -1
+				elif target_edge < 0 or target_edge >= int(target_cell.get("sides", 0)):
+					target_edge = -1
 				if target != "" or unsure:
-					marks[str(key)] = {"target": target, "unsure": unsure}
+					marks[str(key)] = {"target": target, "target_edge": target_edge, "unsure": unsure}
 	run_seconds = float(data.get("elapsed", 0.0))
 	busy = false
 	completing = false
@@ -794,8 +800,8 @@ func _setup_map_demo() -> void:
 	var dc1 := map._cell_by_id(c1)
 	if not dc1.is_empty():
 		dc1["game_cell"] = current_id
-	marks[LevelModel.edge_key(c1, 0)] = {"target": c2, "unsure": false}
-	marks[LevelModel.edge_key(c2, 1)] = {"target": c1, "unsure": true}
+	marks[LevelModel.edge_key(c1, 0)] = {"target": c2, "target_edge": 1, "unsure": false}
+	marks[LevelModel.edge_key(c2, 1)] = {"target": c1, "target_edge": 0, "unsure": true}
 	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation, true)
 	print("DEBUG MAP ROT scene=", board.layout_rotation, " drawing=", map.map_rotation)
 	_debug_open_map = true

@@ -33,6 +33,7 @@ var hover_cell_id: String = ""
 var hover_screen: Vector2 = Vector2.ZERO
 var pending_link_key: String = ""
 var target_hover_cell: String = ""
+var target_hover_edge: int = -1
 var time: float = 0.0
 
 var drag_active: bool = false
@@ -130,6 +131,7 @@ func open() -> void:
 	hover_screen = Vector2.ZERO
 	pending_link_key = ""
 	target_hover_cell = ""
+	target_hover_edge = -1
 	drag_active = false
 	_status_text = ""
 	_status_timer = 0.0
@@ -142,6 +144,7 @@ func close() -> void:
 	hover_cell_id = ""
 	pending_link_key = ""
 	target_hover_cell = ""
+	target_hover_edge = -1
 	drag_active = false
 
 
@@ -168,6 +171,7 @@ func cycle_brush() -> void:
 	hover_key = ""
 	hover_cell_id = ""
 	target_hover_cell = ""
+	target_hover_edge = -1
 	brush_changed.emit(brush)
 	queue_redraw()
 
@@ -181,6 +185,7 @@ func select_brush(b: String) -> void:
 	hover_key = ""
 	hover_cell_id = ""
 	target_hover_cell = ""
+	target_hover_edge = -1
 	brush_changed.emit(brush)
 	queue_redraw()
 
@@ -194,6 +199,7 @@ func cycle_cell_shape() -> void:
 func cancel_target() -> void:
 	pending_link_key = ""
 	target_hover_cell = ""
+	target_hover_edge = -1
 	queue_redraw()
 
 
@@ -205,7 +211,7 @@ func cancel_drag() -> void:
 func confirm_place() -> void:
 	if pending_link_key != "":
 		if target_hover_cell != "":
-			_set_target(target_hover_cell)
+			_set_target(target_hover_cell, target_hover_edge)
 		return
 	if brush in ["link", "unsure", "erase"] and hover_key != "":
 		_activate_edge(hover_key)
@@ -216,6 +222,7 @@ func _activate_edge(key: String) -> void:
 		"link":
 			pending_link_key = key
 			target_hover_cell = ""
+			target_hover_edge = -1
 			queue_redraw()
 		"unsure":
 			var mark := _mark(key)
@@ -225,13 +232,27 @@ func _activate_edge(key: String) -> void:
 			_erase(key)
 
 
-func _set_target(cell_id: String) -> void:
+func _set_target(cell_id: String, edge: int = -1) -> void:
 	if pending_link_key == "" or not _has_cell(cell_id):
 		return
+	var src := str(LevelModel.split_edge_key(pending_link_key)[0])
+	if cell_id == src:
+		_set_status("不能把一条边连到同一格")
+		return
+	var tc := _cell_by_id(cell_id)
+	var sides := int(tc.get("sides", 0))
+	if edge < 0 or edge >= sides:
+		edge = -1
 	var mark := _mark(pending_link_key)
 	mark["target"] = cell_id
+	mark["target_edge"] = edge
+	if edge >= 0:
+		_set_status("同一条边：边 %d ↔ 另一格的边 %d" % [int(LevelModel.split_edge_key(pending_link_key)[1]) + 1, edge + 1])
+	else:
+		_set_status("已连接到另一个手绘格")
 	pending_link_key = ""
 	target_hover_cell = ""
+	target_hover_edge = -1
 	_changed("link")
 	queue_redraw()
 
@@ -258,6 +279,14 @@ func _changed(kind: String, play_sound: bool = true) -> void:
 		if target != "" and not _has_cell(target):
 			target = ""
 			v["target"] = ""
+		if target == "":
+			if int(v.get("target_edge", -1)) != -1:
+				v["target_edge"] = -1
+		else:
+			var tc := _cell_by_id(target)
+			var te := int(v.get("target_edge", -1))
+			if te < 0 or te >= int(tc.get("sides", 0)):
+				v["target_edge"] = -1
 		if target == "" and not unsure:
 			marks.erase(key)
 	marks_changed.emit()
@@ -268,7 +297,7 @@ func _changed(kind: String, play_sound: bool = true) -> void:
 
 func _mark(key: String) -> Dictionary:
 	if not marks.has(key) or not (marks[key] is Dictionary):
-		marks[key] = {"target": "", "unsure": false}
+		marks[key] = {"target": "", "target_edge": -1, "unsure": false}
 	return marks[key]
 
 
@@ -474,6 +503,23 @@ func _edge_at_screen(screen: Vector2) -> String:
 	return best_key
 
 
+func _edge_at_screen_excluding(screen: Vector2, exclude_id: String) -> String:
+	var best := 999999.0
+	var best_key := ""
+	for c in map_cells:
+		var cid := str(c.get("id", ""))
+		if cid == exclude_id:
+			continue
+		var pts := _view_verts(c)
+		for i in range(pts.size()):
+			var q := Geometry2D.get_closest_point_to_segment(screen, pts[i], pts[(i + 1) % pts.size()])
+			var d := q.distance_to(screen)
+			if d < best and d <= 14.0:
+				best = d
+				best_key = LevelModel.edge_key(cid, i)
+	return best_key
+
+
 func _cell_at_screen(screen: Vector2) -> String:
 	for c in map_cells:
 		var pts := _view_verts(c)
@@ -489,6 +535,24 @@ func _update_hover(screen: Vector2) -> void:
 	if hover_cell_id == "" and hover_key != "":
 		hover_cell_id = str(LevelModel.split_edge_key(hover_key)[0])
 	queue_redraw()
+
+
+func _update_link_target(screen: Vector2) -> void:
+	target_hover_cell = ""
+	target_hover_edge = -1
+	if pending_link_key == "":
+		return
+	var src := str(LevelModel.split_edge_key(pending_link_key)[0])
+	var ekey := _edge_at_screen_excluding(screen, src)
+	if ekey != "":
+		var parts := LevelModel.split_edge_key(ekey)
+		target_hover_cell = str(parts[0])
+		target_hover_edge = int(parts[1])
+		return
+	var cid := _cell_at_screen(screen)
+	if cid != "" and cid != src:
+		target_hover_cell = cid
+		target_hover_edge = -1
 
 
 func _shared_edge(a: Vector2, b: Vector2, exclude_id: String) -> Dictionary:
@@ -550,7 +614,7 @@ func _gui_input(event: InputEvent) -> void:
 			drag_now = event.position
 			queue_redraw()
 		elif pending_link_key != "":
-			target_hover_cell = _cell_at_screen(event.position)
+			_update_link_target(event.position)
 			queue_redraw()
 		else:
 			_update_hover(event.position)
@@ -585,9 +649,16 @@ func _gui_input(event: InputEvent) -> void:
 					accept_event()
 				return
 			if pending_link_key != "":
+				var src := str(LevelModel.split_edge_key(pending_link_key)[0])
+				var ekey := _edge_at_screen_excluding(mb.position, src)
+				if ekey != "":
+					var ep := LevelModel.split_edge_key(ekey)
+					_set_target(str(ep[0]), int(ep[1]))
+					accept_event()
+					return
 				var picked := _cell_at_screen(mb.position)
-				if picked != "":
-					_set_target(picked)
+				if picked != "" and picked != src:
+					_set_target(picked, -1)
 				accept_event()
 				return
 			_update_hover(mb.position)
@@ -756,7 +827,21 @@ func _draw_sketch_outline(pts: PackedVector2Array, wobble: float, col: Color, wi
 		draw_line(aa, bb, col, width, true)
 
 
+func _draw_link_dot(p: Vector2) -> void:
+	draw_circle(p, 5.2, Color(PAPER, 0.94), true)
+	draw_arc(p, 5.2, 0, TAU, 20, Color(LINK, 0.95), 1.8, true)
+	draw_circle(p, 1.8, Color(LINK, 0.95), true)
+
+
 func _draw_marks() -> void:
+	var link_targets: Dictionary = {}
+	for key in marks.keys():
+		var mv = marks[key]
+		if mv is Dictionary:
+			var t := str(mv.get("target", ""))
+			var te := int(mv.get("target_edge", -1))
+			if t != "" and te >= 0:
+				link_targets[LevelModel.edge_key(t, te)] = true
 	for c in map_cells:
 		var cid := str(c.get("id", ""))
 		var pts := _view_verts(c)
@@ -764,22 +849,38 @@ func _draw_marks() -> void:
 			var key := LevelModel.edge_key(cid, i)
 			var mark = marks.get(key, null)
 			var target := str(mark.get("target", "")) if mark is Dictionary else ""
+			var target_edge := int(mark.get("target_edge", -1)) if mark is Dictionary else -1
 			var unsure := bool(mark.get("unsure", false)) if mark is Dictionary else false
 			var a := pts[i]
 			var b := pts[(i + 1) % pts.size()]
 			var mid := (a + b) * 0.5
 			if target == "" and not unsure:
-				draw_circle(mid, 2.8, Color(INK, 0.24), false, 1.0)
+				if not link_targets.has(key):
+					draw_circle(mid, 2.8, Color(INK, 0.24), false, 1.0)
 				continue
 			if target != "":
 				var tc := _cell_by_id(target)
 				if not tc.is_empty():
-					var tp := _view_center(tc)
-					draw_line(mid, tp, Color(LINK, 0.72), 1.6, true)
-					draw_circle(mid, 4.0, Color(LINK, 0.9), true)
-					draw_circle(mid, 1.8, Color(PAPER, 0.95), true)
-					draw_circle(tp, 5.5, Color(PAPER, 0.9), true)
-					draw_arc(tp, 5.5, 0, TAU, 20, Color(LINK, 0.9), 1.6, true)
+					var tpts := _view_verts(tc)
+					if target_edge >= 0 and target_edge < tpts.size():
+						# Both edges are the same edge: highlight both and join
+						# their midpoints so the target is unambiguous.
+						var ta := tpts[target_edge]
+						var tb := tpts[(target_edge + 1) % tpts.size()]
+						var tm := (ta + tb) * 0.5
+						draw_line(a, b, Color(LINK, 0.52), 3.6, true)
+						draw_line(ta, tb, Color(LINK, 0.52), 3.6, true)
+						if mid.distance_to(tm) > 2.0:
+							Art.dashed_line(self, mid, tm, Color(LINK, 0.62), 1.5, 5.0, 4.0, 0.0)
+						_draw_link_dot(mid)
+						_draw_link_dot(tm)
+					else:
+						var tp := _view_center(tc)
+						draw_line(mid, tp, Color(LINK, 0.72), 1.6, true)
+						draw_circle(mid, 4.0, Color(LINK, 0.9), true)
+						draw_circle(mid, 1.8, Color(PAPER, 0.95), true)
+						draw_circle(tp, 5.5, Color(PAPER, 0.9), true)
+						draw_arc(tp, 5.5, 0, TAU, 20, Color(LINK, 0.9), 1.6, true)
 			if unsure:
 				var inward := (_view_center(c) - mid).normalized()
 				var aa2 := a + inward * 4.0
@@ -808,7 +909,17 @@ func _draw_target_picker() -> void:
 			if target_hover_cell != "":
 				var tc := _cell_by_id(target_hover_cell)
 				if not tc.is_empty():
-					Art.dashed_line(self, (a + b) * 0.5, _view_center(tc), Color(GOLD, 0.42), 1.4, 5.0, 5.0, time * 8.0)
+					var smid := (a + b) * 0.5
+					var tpts := _view_verts(tc)
+					if target_hover_edge >= 0 and target_hover_edge < tpts.size():
+						var ta := tpts[target_hover_edge]
+						var tb := tpts[(target_hover_edge + 1) % tpts.size()]
+						var tm := (ta + tb) * 0.5
+						draw_line(ta, tb, Color(GOLD, 0.22), 12.0, true)
+						draw_line(ta, tb, Color(GOLD, 0.95), 2.6, true)
+						Art.dashed_line(self, smid, tm, Color(GOLD, 0.52), 1.6, 5.0, 5.0, time * 8.0)
+					else:
+						Art.dashed_line(self, smid, _view_center(tc), Color(GOLD, 0.42), 1.4, 5.0, 5.0, time * 8.0)
 	for c in map_cells:
 		var cid := str(c.get("id", ""))
 		var p := _view_center(c)
@@ -816,7 +927,7 @@ func _draw_target_picker() -> void:
 		draw_arc(p, 12.0 if strong else 8.0, 0, TAU, 24, Color(GOLD, 0.95 if strong else 0.35), 2.0 if strong else 1.0, true)
 		if strong:
 			draw_circle(p, 3.5, Color(GOLD, 0.9), true)
-	var text := "选择这条边通向的已画格子 · 右键 / Esc 取消"
+	var text := "点边＝同一条边 · 点格内＝连到该格 · 右键 / Esc 取消"
 	var tw: float = GameData.body().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
 	var box := Rect2(Vector2(800 - tw * 0.5 - 20, 690), Vector2(tw + 40, 34))
 	Art.round_rect(self, box, Color(0.95, 0.89, 0.76, 0.96), Color(AMBER, 0.75), 8, 1)
@@ -866,11 +977,21 @@ func _draw_hover() -> void:
 	draw_line(a, b, Color(GOLD, 0.95), 2.4, true)
 	var mark = marks.get(hover_key, null)
 	var target := str(mark.get("target", "")) if mark is Dictionary else ""
+	var target_edge := int(mark.get("target_edge", -1)) if mark is Dictionary else -1
 	var unsure := bool(mark.get("unsure", false)) if mark is Dictionary else false
 	var title := ""
 	if target != "":
 		var tc := _cell_by_id(target)
-		title = "边 %d · 已连接 → 已画格" % (i + 1) if not tc.is_empty() else "边 %d · 已连接" % (i + 1)
+		if not tc.is_empty():
+			if target_edge >= 0:
+				var tpts := _view_verts(tc)
+				if target_edge < tpts.size():
+					draw_line(tpts[target_edge], tpts[(target_edge + 1) % tpts.size()], Color(LINK, 0.55), 4.0, true)
+				title = "边 %d ↔ 另一格的边 %d · 同一条边" % [i + 1, target_edge + 1]
+			else:
+				title = "边 %d · 已连接 → 已画格" % (i + 1)
+		else:
+			title = "边 %d · 已连接" % (i + 1)
 		if unsure:
 			title += " · 待确认"
 	elif unsure:
@@ -891,7 +1012,7 @@ func _draw_hover() -> void:
 func _draw_footer() -> void:
 	draw_line(Vector2(150, 744), Vector2(1450, 744), Color(INK, 0.18), 1.0, true)
 	var labels := {"cell": "画格", "link": "连接", "unsure": "待确认", "erase": "擦除"}
-	var icons := {"cell": "✎", "link": "—○", "unsure": "?", "erase": "✕"}
+	var icons := {"cell": "✎", "link": "↔", "unsure": "?", "erase": "✕"}
 	var keys := ["1", "2", "3", "4"]
 	var idx := 0
 	for b in ["cell", "link", "unsure", "erase"]:
@@ -905,7 +1026,7 @@ func _draw_footer() -> void:
 		draw_string(GameData.body(), r.position + Vector2(36, 25), labels[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(col, 0.88))
 		draw_string(GameData.mono(), r.position + Vector2(r.size.x - 16, 25), keys[idx], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(INK, 0.45))
 		idx += 1
-	var hint := "画格：点现有格边＝贴邻；空白处点一下＝画格，拖动定大小/朝向；Q 切换六/方　·　连接：点边，再点已画格子"
+	var hint := "画格：点格边＝贴邻；空白点一下＝画格，拖动定大小/朝向　·　连接：点一条边，再点另一格的边＝同一条边"
 	draw_string(GameData.body(), Vector2(700, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
 	draw_string(GameData.body(), Vector2(700, 810), "点已画格子＝标为本格；R 标记/取消。擦除：点有标记的边删标记；点格内或无标记边删格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
@@ -923,9 +1044,9 @@ func _draw_legend() -> void:
 	draw_arc(base + Vector2(94, 0), 3.2, 0, TAU, 14, Color(INK, 0.45), 1.0, true)
 	draw_string(GameData.body(), base + Vector2(105, 5), "未标注", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.55))
 	draw_line(base + Vector2(174, -3), base + Vector2(197, -3), Color(LINK, 0.8), 1.8, true)
-	draw_circle(base + Vector2(197, -3), 3.4, Color(PAPER, 0.9), true)
-	draw_arc(base + Vector2(197, -3), 3.4, 0, TAU, 14, Color(LINK, 0.85), 1.2, true)
-	draw_string(GameData.body(), base + Vector2(207, 5), "连接", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(LINK, 0.85))
+	draw_circle(base + Vector2(174, -3), 2.6, Color(LINK, 0.9), true)
+	draw_circle(base + Vector2(197, -3), 2.6, Color(LINK, 0.9), true)
+	draw_string(GameData.body(), base + Vector2(207, 5), "同一条边", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(LINK, 0.85))
 	draw_line(base + Vector2(268, -3), base + Vector2(294, -3), Color(AMBER, 0.8), 2.4, true)
 	draw_circle(base + Vector2(281, -8), 5.5, Color(PAPER, 0.9), true)
 	Art.text_center(self, GameData.body(), "?", base + Vector2(281, -8), 9, Color(AMBER, 0.95))
