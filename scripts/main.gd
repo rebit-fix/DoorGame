@@ -569,7 +569,7 @@ func open_map() -> void:
 	state = State.MAP
 	board.clear_hover()
 	board.has_focus = false
-	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation)
+	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation, false)
 	map.open()
 	hud.set_map_open(true)
 	hud.set_ingame_visible(false)

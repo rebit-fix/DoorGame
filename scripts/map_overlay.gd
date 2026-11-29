@@ -86,7 +86,7 @@ func setup(level: LevelModel) -> void:
 	queue_redraw()
 
 
-func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: Dictionary, scene_rot: float = 0.0) -> void:
+func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: Dictionary, scene_rot: float = 0.0, align: bool = true) -> void:
 	current_id = cid
 	visited = visited_cells
 	map_cells = cells
@@ -103,7 +103,8 @@ func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: D
 	if map_cells.is_empty():
 		map_rotation = 0.0
 		_map_pivot = paper_rect.get_center()
-	_refresh_view_rotation()
+	if align:
+		_refresh_view_rotation()
 	queue_redraw()
 
 
@@ -372,10 +373,42 @@ func _glue_link(key: String) -> bool:
 		c["center"] = [nc.x, nc.y]
 		c["radius"] = float(c.get("radius", 52.0)) * s
 		c["rotation"] = wrapf(float(c.get("rotation", 0.0)) + rot, -PI, PI)
-	_refresh_global_alignment()
 	_set_status("已粘合两条边")
 	hover_link_key = ""
 	_changed("glue")
+	return true
+
+
+func _clear_mark_target(key: String) -> bool:
+	var v = marks.get(key, null)
+	if not (v is Dictionary):
+		return false
+	var had: bool = str(v.get("target", "")) != "" or int(v.get("target_edge", -1)) >= 0
+	v["target"] = ""
+	v["target_edge"] = -1
+	if not bool(v.get("unsure", false)):
+		marks.erase(key)
+	return had
+
+
+func _disconnect_link(key: String) -> bool:
+	var parts := LevelModel.split_edge_key(key)
+	var v = marks.get(key, null)
+	if not (v is Dictionary):
+		return false
+	var target := str(v.get("target", ""))
+	var target_edge := int(v.get("target_edge", -1))
+	var had := _clear_mark_target(key)
+	if target != "" and target_edge >= 0:
+		var back := LevelModel.edge_key(target, target_edge)
+		var bv = marks.get(back, null)
+		if bv is Dictionary and str(bv.get("target", "")) == str(parts[0]) and int(bv.get("target_edge", -1)) == int(parts[1]):
+			had = _clear_mark_target(back) or had
+	if not had:
+		return false
+	hover_link_key = ""
+	_set_status("已断开连接")
+	_changed("erase", false)
 	return true
 
 
@@ -541,8 +574,6 @@ func _add_cell(center: Vector2, radius: float, sides: int, rotation: float, asso
 		"sides": sides,
 		"game_cell": game_cell,
 	})
-	if game_cell != "":
-		_refresh_view_rotation()
 	_changed("cell", false)
 	return cid
 
@@ -578,7 +609,6 @@ func _set_current_cell(cid: String, toggle: bool) -> void:
 	else:
 		c["game_cell"] = current_id
 		_set_status("已将这一格标为当前格（同一个游戏格可标多个）")
-	_refresh_view_rotation()
 	if hover_screen != Vector2.ZERO:
 		_update_hover(hover_screen)
 	_changed("cell", false)
@@ -605,7 +635,6 @@ func _delete_cell(cid: String) -> void:
 		var v = marks[key]
 		if str(parts[0]) == cid or (v is Dictionary and str(v.get("target", "")) == cid):
 			marks.erase(key)
-	_refresh_view_rotation()
 	_changed("erase", false)
 	_set_status("已删除手绘格")
 
@@ -806,7 +835,7 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 		else:
 			_update_hover(event.position)
-			if brush == "link":
+			if brush == "link" or brush == "erase":
 				hover_link_key = _link_at_screen(event.position)
 				if hover_link_key != "":
 					hover_key = ""
@@ -861,7 +890,10 @@ func _gui_input(event: InputEvent) -> void:
 				return
 			_update_hover(mb.position)
 			if brush == "erase":
-				if hover_key != "" and marks.has(hover_key):
+				var lk := _link_at_screen(mb.position)
+				if lk != "":
+					_disconnect_link(lk)
+				elif hover_key != "" and marks.has(hover_key):
 					_erase(hover_key)
 				elif hover_cell_id != "":
 					_delete_cell(hover_cell_id)
@@ -878,10 +910,19 @@ func _gui_input(event: InputEvent) -> void:
 				cancel_target()
 				accept_event()
 				return
+			if brush == "link":
+				var lk := _link_at_screen(mb.position)
+				if lk != "":
+					_disconnect_link(lk)
+					accept_event()
+					return
 			hover_screen = mb.position
 			_update_hover(mb.position)
 			if brush == "erase":
-				if hover_key != "" and marks.has(hover_key):
+				var lk := _link_at_screen(mb.position)
+				if lk != "":
+					_disconnect_link(lk)
+				elif hover_key != "" and marks.has(hover_key):
 					_erase(hover_key)
 				elif hover_cell_id != "":
 					_delete_cell(hover_cell_id)
@@ -896,8 +937,20 @@ func _gui_input(event: InputEvent) -> void:
 				if dist >= 6.0:
 					radius = clampf(dist, 22.0, 120.0)
 				var will_be_current := current_id != "" and _cell_for_game(current_id).is_empty()
-				var center := drag_start if will_be_current else _map_point(drag_start)
-				_add_cell(center, radius, cell_sides, _current_frame_rotation(), true)
+				var center := _map_point(drag_start)
+				var rot := _current_frame_rotation()
+				if will_be_current and model != null and current_id != "" and model.cells.has(current_id):
+					var base := {
+						"center": [0.0, 0.0],
+						"radius": radius,
+						"rotation": 0.0,
+						"sides": cell_sides,
+					}
+					var bpts := _cell_verts(base)
+					if bpts.size() >= 2:
+						var game: CellData = model.cells[current_id]
+						rot = wrapf(game.edge_angle(0) + scene_rotation - (bpts[1] - bpts[0]).angle() - map_rotation, -PI, PI)
+				_add_cell(center, radius, cell_sides, rot, true)
 				drag_active = false
 				_set_status("画下一格：%s · %d 条边" % ["正方形" if cell_sides == 4 else "六边形", cell_sides])
 				accept_event()
@@ -1227,7 +1280,7 @@ func _draw_link_tooltip() -> void:
 	if hover_link_key == "" or pending_link_key != "":
 		return
 	var glued := _link_is_glued(hover_link_key)
-	var text := "这两条边已经粘合" if glued else "点击粘合这两条边"
+	var text := "点击断开连接" if brush == "erase" else ("已粘合 · 右键断开" if glued else "点击粘合 · 右键断开")
 	var tw: float = GameData.body().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
 	var size := Vector2(tw + 24, 30)
 	var p := hover_screen + Vector2(18, 18)
@@ -1256,7 +1309,7 @@ func _draw_footer() -> void:
 		draw_string(GameData.body(), r.position + Vector2(36, 25), labels[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(col, 0.88))
 		draw_string(GameData.mono(), r.position + Vector2(r.size.x - 16, 25), keys[idx], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(INK, 0.45))
 		idx += 1
-	var hint := "画格：点格边＝贴邻；空白点一下＝画格，拖动定大小　·　连接：点两边＝同一条边，再点连线粘合"
+	var hint := "画格：点格边＝贴邻；空白点一下或拖出　·　连接：点两边＝同一条边，点连线粘合 / 右键断开"
 	draw_string(GameData.body(), Vector2(700, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
 	draw_string(GameData.body(), Vector2(700, 810), "点格内＝标为本格（同一格可多个）；R 标记/取消。擦除：点标记边删标记；点格内/无边删格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
