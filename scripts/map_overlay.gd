@@ -14,20 +14,16 @@ const GOLD := Color("#9a712f")
 var model: LevelModel
 var current_id: String = ""
 var visited: Dictionary = {}
-## Rotation of the current game cell in the scene. The whole drawing is rotated
-## around the drawn current cell so both current cells point the same way.
+## Rotation of the current game cell in the scene. Each drawn cell that
+## represents the current game cell is rotated in place so its edges point the
+## same way as the scene's current cell. The rest of the drawing never rotates.
 var scene_rotation: float = 0.0
-var map_rotation: float = 0.0
-var _map_pivot: Vector2 = Vector2(800, 450)
-## Multiple drawn cells can represent the same current game cell. This is the
-## one used to align the whole drawing's rotation (the last one marked).
-var _current_anchor_id: String = ""
 ## Player-drawn map cells. Plain dictionaries so they round-trip through JSON:
 ## { "id": "m1", "center": [x, y], "radius": 52.0, "rotation": 0.0,
 ##   "sides": 6, "game_cell": "w1" }
 ## game_cell is optional: it links a drawn cell to the real game cell it means.
-## Several drawn cells may link to the same game cell; they are all highlighted.
-## The most recently marked one anchors the drawing's rotation.
+## Several drawn cells may link to the same game cell; all of them are aligned
+## and highlighted, but no other drawn cell moves.
 var map_cells: Array = []
 var marks: Dictionary = {}
 
@@ -88,7 +84,7 @@ func setup(level: LevelModel) -> void:
 	queue_redraw()
 
 
-func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: Dictionary, scene_rot: float = 0.0, reset_view: bool = false) -> void:
+func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: Dictionary, scene_rot: float = 0.0) -> void:
 	current_id = cid
 	visited = visited_cells
 	map_cells = cells
@@ -98,39 +94,33 @@ func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: D
 	if model != null and model.cells.has(cid):
 		cell_sides = model.cells[cid].sides
 	_clean_cells()
-	if _current_anchor_id != "":
-		var anchor := _cell_by_id(_current_anchor_id)
-		if anchor.is_empty() or str(anchor.get("game_cell", "")) != cid:
-			_current_anchor_id = ""
 	_next_id = 1
 	for c in map_cells:
 		var n := int(str(c.get("id", "m0")).trim_prefix("m"))
 		_next_id = maxi(_next_id, n + 1)
-	if reset_view:
-		map_rotation = 0.0
-		_map_pivot = paper_rect.get_center()
-	_refresh_view_rotation()
+	_align_current_cells()
 	queue_redraw()
 
 
-## Rotates the whole drawing rigidly around the drawn current cell, so that
-## cell's first edge points the same way as the current scene cell's first edge.
-## Adjacent drawn cells keep their relative positions; only the whole sheet of
-## cells turns.
-func _refresh_view_rotation() -> void:
+## In-place alignment: every drawn cell that represents the current game cell
+## gets its own rotation adjusted so its first edge points the same way as the
+## scene's current cell first edge. No other drawn cell is rotated or moved.
+func _align_current_cells() -> void:
 	if model == null or current_id == "" or not model.cells.has(current_id):
 		return
-	var c := _anchor_cell_for_game()
-	if c.is_empty():
-		return
-	var pts := _cell_verts(c)
-	if pts.size() < 2:
-		return
 	var game: CellData = model.cells[current_id]
-	var drawn_edge := (pts[1] - pts[0]).angle()
 	var target_edge := game.edge_angle(0) + scene_rotation
-	_map_pivot = _cell_center(c)
-	map_rotation = wrapf(target_edge - drawn_edge, -PI, PI)
+	for c in map_cells:
+		if str(c.get("game_cell", "")) != current_id:
+			continue
+		var pts := _cell_verts(c)
+		if pts.size() < 2:
+			continue
+		var drawn_edge := (pts[1] - pts[0]).angle()
+		var delta := wrapf(target_edge - drawn_edge, -PI, PI)
+		if absf(delta) < 0.000001:
+			continue
+		c["rotation"] = wrapf(float(c.get("rotation", 0.0)) + delta, -PI, PI)
 
 
 func open() -> void:
@@ -370,31 +360,22 @@ func _cell_edges(c: Dictionary) -> Array:
 	return out
 
 
-## The drawing is rotated as one sheet around the drawn current cell. These
-## helpers map raw paper coordinates to what is actually shown on screen.
+## The drawing is no longer rotated as a whole. Each cell's stored rotation is
+## aligned in place, so raw paper coordinates and screen coordinates match.
 func _view_point(p: Vector2) -> Vector2:
-	if absf(map_rotation) < 0.000001:
-		return p
-	return _map_pivot + (p - _map_pivot).rotated(map_rotation)
+	return p
 
 
 func _view_center(c: Dictionary) -> Vector2:
-	return _view_point(_cell_center(c))
+	return _cell_center(c)
 
 
 func _view_verts(c: Dictionary) -> PackedVector2Array:
-	var out := PackedVector2Array()
-	if absf(map_rotation) < 0.000001:
-		return _cell_verts(c)
-	for p in _cell_verts(c):
-		out.append(_view_point(p))
-	return out
+	return _cell_verts(c)
 
 
 func _map_point(screen: Vector2) -> Vector2:
-	if absf(map_rotation) < 0.000001:
-		return screen
-	return _map_pivot + (screen - _map_pivot).rotated(-map_rotation)
+	return screen
 
 
 func _clean_cells() -> void:
@@ -429,7 +410,7 @@ func _add_cell(center: Vector2, radius: float, sides: int, rotation: float, asso
 		"game_cell": game_cell,
 	})
 	if game_cell != "":
-		_refresh_view_rotation()
+		_align_current_cells()
 	_changed("cell", false)
 	return cid
 
@@ -443,17 +424,6 @@ func _cell_for_game(game_cell_id: String) -> Dictionary:
 	return {}
 
 
-func _anchor_cell_for_game() -> Dictionary:
-	if _current_anchor_id != "":
-		var a := _cell_by_id(_current_anchor_id)
-		if not a.is_empty() and str(a.get("game_cell", "")) == current_id:
-			return a
-	var c := _cell_for_game(current_id)
-	if not c.is_empty():
-		_current_anchor_id = str(c.get("id", ""))
-	return c
-
-
 func _set_current_cell(cid: String, toggle: bool) -> void:
 	if cid == "" or current_id == "":
 		return
@@ -463,14 +433,11 @@ func _set_current_cell(cid: String, toggle: bool) -> void:
 	var already: bool = str(c.get("game_cell", "")) == current_id
 	if toggle and already:
 		c["game_cell"] = ""
-		if _current_anchor_id == cid:
-			_current_anchor_id = ""
 		_set_status("已取消这个格子的当前标记")
 	else:
 		c["game_cell"] = current_id
-		_current_anchor_id = cid
+		_align_current_cells()
 		_set_status("已将这一格标为当前格（同一个游戏格可标多个）")
-	_refresh_view_rotation()
 	if hover_screen != Vector2.ZERO:
 		_update_hover(hover_screen)
 	_changed("cell", false)
@@ -497,9 +464,6 @@ func _delete_cell(cid: String) -> void:
 		var v = marks[key]
 		if str(parts[0]) == cid or (v is Dictionary and str(v.get("target", "")) == cid):
 			marks.erase(key)
-	if _current_anchor_id == cid:
-		_current_anchor_id = ""
-		_refresh_view_rotation()
 	_changed("erase", false)
 	_set_status("已删除手绘格")
 
@@ -722,7 +686,7 @@ func _gui_input(event: InputEvent) -> void:
 				var rot := 0.0
 				if dist >= 6.0:
 					radius = clampf(dist, 22.0, 120.0)
-					rot = (mb.position - drag_start).angle() - map_rotation
+					rot = (mb.position - drag_start).angle()
 				var center := _map_point(drag_start)
 				_add_cell(center, radius, cell_sides, rot, true)
 				drag_active = false
@@ -963,7 +927,7 @@ func _draw_drag_preview() -> void:
 		return
 	var dist := drag_start.distance_to(drag_now)
 	var radius := 52.0
-	var rot := map_rotation
+	var rot := 0.0
 	if dist >= 6.0:
 		radius = clampf(dist, 22.0, 120.0)
 		rot = (drag_now - drag_start).angle()

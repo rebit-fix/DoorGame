@@ -149,7 +149,7 @@ func _load_view() -> void:
 	board.set_current(current_id, true)
 	board.has_focus = state == State.PLAY
 	map.setup(model)
-	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation, true)
+	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation)
 	hud.set_level(model)
 	var c := model.cell(current_id)
 	_update_cell_hud(c)
@@ -490,7 +490,7 @@ func _try_move(edge: int) -> void:
 	visited[dest] = true
 	board.visited = visited
 	board.set_current(dest, true)
-	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation, false)
+	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation)
 	_update_cell_hud(dest_cell)
 	save_game()
 	busy = false
@@ -569,7 +569,7 @@ func open_map() -> void:
 	state = State.MAP
 	board.clear_hover()
 	board.has_focus = false
-	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation, false)
+	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation)
 	map.open()
 	hud.set_map_open(true)
 	hud.set_ingame_visible(false)
@@ -760,7 +760,7 @@ func _apply_debug_state() -> void:
 	if _debug_visit.size() > 0 or _debug_cell != "":
 		board.visited = visited
 		board.set_current(current_id, true)
-		map.set_state(current_id, visited, map_cells, marks, board.layout_rotation, true)
+		map.set_state(current_id, visited, map_cells, marks, board.layout_rotation)
 		_update_cell_hud(model.cell(current_id))
 	if _debug_map_demo and _debug_move < 0:
 		_setup_map_demo()
@@ -793,7 +793,7 @@ func _apply_debug_state() -> void:
 func _setup_map_demo() -> void:
 	map_cells = []
 	marks = {}
-	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation, true)
+	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation)
 	var c1: String = map.debug_add_cell(Vector2(610, 390), 58.0, 6, 0.0)
 	var c2: String = map.debug_add_cell(Vector2(890, 440), 48.0, 4, 0.35)
 	map_cells = map.map_cells
@@ -802,8 +802,8 @@ func _setup_map_demo() -> void:
 		dc1["game_cell"] = current_id
 	marks[LevelModel.edge_key(c1, 0)] = {"target": c2, "target_edge": 1, "unsure": false}
 	marks[LevelModel.edge_key(c2, 1)] = {"target": c1, "target_edge": 0, "unsure": true}
-	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation, true)
-	print("DEBUG MAP ROT scene=", board.layout_rotation, " drawing=", map.map_rotation)
+	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation)
+	print("DEBUG MAP ALIGN scene=", board.layout_rotation, " drawn_rot=", dc1.get("rotation", 0.0))
 	_debug_open_map = true
 
 
