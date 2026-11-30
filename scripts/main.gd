@@ -224,6 +224,8 @@ func _apply_save(data: Dictionary) -> void:
 				var target := str(raw.get("target", ""))
 				var target_edge := int(raw.get("target_edge", -1))
 				var unsure := bool(raw.get("unsure", false))
+				var has_curve: bool = raw.has("curve")
+				var curve := clampf(float(raw.get("curve", 0.0)), -1.6, 1.6)
 				var target_cell := _find_map_cell(target)
 				if target != "" and target_cell.is_empty():
 					target = ""
@@ -232,7 +234,10 @@ func _apply_save(data: Dictionary) -> void:
 				elif target_edge < 0 or target_edge >= int(target_cell.get("sides", 0)):
 					target_edge = -1
 				if target != "" or unsure:
-					marks[str(key)] = {"target": target, "target_edge": target_edge, "unsure": unsure}
+					var parsed_mark := {"target": target, "target_edge": target_edge, "unsure": unsure}
+					if target != "" and has_curve:
+						parsed_mark["curve"] = curve
+					marks[str(key)] = parsed_mark
 	run_seconds = float(data.get("elapsed", 0.0))
 	busy = false
 	completing = false

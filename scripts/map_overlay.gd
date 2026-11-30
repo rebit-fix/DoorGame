@@ -36,6 +36,14 @@ var cell_drag_center: Vector2 = Vector2.ZERO
 var cell_drag_rot: float = 0.0
 var cell_drag_angle: float = 0.0
 var cell_drag_origins: Dictionary = {}
+## Manual curve editing for connection routes.
+var hover_bend_key: String = ""
+var bend_drag_active: bool = false
+var bend_drag_moved: bool = false
+var bend_mark_key: String = ""
+var bend_mid: Vector2 = Vector2.ZERO
+var bend_normal: Vector2 = Vector2.ZERO
+var bend_dist: float = 1.0
 ## Player-drawn map cells. Plain dictionaries so they round-trip through JSON:
 ## { "id": "m1", "center": [x, y], "radius": 52.0, "rotation": 0.0,
 ##   "sides": 6, "game_cell": "w1" }
@@ -120,9 +128,20 @@ func setup(level: LevelModel) -> void:
 	cell_drag_mode = ""
 	selected_cell_id = ""
 	cell_drag_origins.clear()
+	_reset_bend_state()
 	clear_last_edge()
 	_invalidate_routes()
 	queue_redraw()
+
+
+func _reset_bend_state() -> void:
+	hover_bend_key = ""
+	bend_drag_active = false
+	bend_drag_moved = false
+	bend_mark_key = ""
+	bend_mid = Vector2.ZERO
+	bend_normal = Vector2.ZERO
+	bend_dist = 1.0
 
 
 func _invalidate_routes() -> void:
@@ -327,6 +346,7 @@ func open() -> void:
 	cell_drag_mode = ""
 	selected_cell_id = ""
 	cell_drag_origins.clear()
+	_reset_bend_state()
 	_status_text = ""
 	_status_timer = 0.0
 	queue_redraw()
@@ -346,6 +366,7 @@ func close() -> void:
 	cell_drag_mode = ""
 	selected_cell_id = ""
 	cell_drag_origins.clear()
+	_reset_bend_state()
 
 
 func is_choosing_target() -> bool:
@@ -379,6 +400,7 @@ func cycle_brush() -> void:
 	hover_cell_id = ""
 	target_hover_cell = ""
 	target_hover_edge = -1
+	_reset_bend_state()
 	brush_changed.emit(brush)
 	queue_redraw()
 
@@ -398,6 +420,7 @@ func select_brush(b: String) -> void:
 	cell_drag_origins.clear()
 	if b != "move":
 		selected_cell_id = ""
+	_reset_bend_state()
 	brush_changed.emit(brush)
 	queue_redraw()
 
@@ -461,6 +484,7 @@ func _set_target(cell_id: String, edge: int = -1) -> void:
 	var mark := _mark(source_key)
 	mark["target"] = cell_id
 	mark["target_edge"] = edge
+	mark.erase("curve")
 	if edge >= 0:
 		_set_status("同一条边：边 %d ↔ 另一格的边 %d" % [int(LevelModel.split_edge_key(source_key)[1]) + 1, edge + 1])
 	else:
@@ -652,6 +676,7 @@ func _clear_mark_target(key: String) -> bool:
 	var had: bool = str(v.get("target", "")) != "" or int(v.get("target_edge", -1)) >= 0
 	v["target"] = ""
 	v["target_edge"] = -1
+	v.erase("curve")
 	if not bool(v.get("unsure", false)):
 		marks.erase(key)
 	return had
@@ -701,6 +726,7 @@ func _changed(kind: String, play_sound: bool = true) -> void:
 			target = ""
 			v["target"] = ""
 		if target == "":
+			v.erase("curve")
 			if int(v.get("target_edge", -1)) != -1:
 				v["target_edge"] = -1
 		else:
@@ -988,6 +1014,131 @@ func _link_at_screen(screen: Vector2) -> String:
 	return best_key
 
 
+## Return the mark key that actually owns the cached route for this connection.
+## Reciprocal edge pairs share one route, stored under the lexicographically
+## smaller key (matching _ensure_routes).
+func _route_key_for(key: String) -> String:
+	var v = marks.get(key, null)
+	if not (v is Dictionary):
+		return key
+	var target := str(v.get("target", ""))
+	var te := int(v.get("target_edge", -1))
+	if target == "" or te < 0:
+		return key
+	var parts := LevelModel.split_edge_key(key)
+	var back := LevelModel.edge_key(target, te)
+	var bv = marks.get(back, null)
+	if bv is Dictionary and str(bv.get("target", "")) == str(parts[0]) and int(bv.get("target_edge", -1)) == int(parts[1]):
+		return back if str(back) < str(key) else key
+	return key
+
+
+## Raw paper-space chord of a route: endpoints, midpoint, unit normal and length.
+func _route_chord(key: String) -> Dictionary:
+	var parts := LevelModel.split_edge_key(key)
+	var src := _cell_by_id(str(parts[0]))
+	var v = marks.get(key, null)
+	if src.is_empty() or not (v is Dictionary):
+		return {}
+	var target := str(v.get("target", ""))
+	if target == "":
+		return {}
+	var tc := _cell_by_id(target)
+	if tc.is_empty():
+		return {}
+	var se := int(parts[1])
+	var spts := _cell_verts(src)
+	if se < 0 or se >= spts.size():
+		return {}
+	var p0 := (spts[se] + spts[(se + 1) % spts.size()]) * 0.5
+	var te := int(v.get("target_edge", -1))
+	var p1 := _cell_center(tc)
+	if te >= 0:
+		var tpts := _cell_verts(tc)
+		if te >= tpts.size():
+			return {}
+		p1 = (tpts[te] + tpts[(te + 1) % tpts.size()]) * 0.5
+	var d := p1 - p0
+	var dist := d.length()
+	if dist < 0.001:
+		return {}
+	return {"p0": p0, "p1": p1, "mid": (p0 + p1) * 0.5, "normal": Vector2(-d.y, d.x) / dist, "dist": dist}
+
+
+func _manual_route(p0: Vector2, p1: Vector2, bend: float) -> PackedVector2Array:
+	var d := p1 - p0
+	var dist := d.length()
+	if dist < 8.0:
+		return PackedVector2Array([p0, p1])
+	var nrm := Vector2(-d.y, d.x) / dist
+	var steps := clampi(int(dist / 12.0) + 10, 12, 40)
+	var c := (p0 + p1) * 0.5 + nrm * (bend * dist)
+	return _quad_curve(p0, c, p1, steps)
+
+
+func _set_route_bend(key: String, bend: float) -> void:
+	var rk := _route_key_for(key)
+	var v = marks.get(rk, null)
+	if not (v is Dictionary):
+		return
+	v["curve"] = clampf(bend, -1.6, 1.6)
+	_invalidate_routes()
+
+
+func _clear_route_bend(key: String) -> void:
+	var rk := _route_key_for(key)
+	var v = marks.get(rk, null)
+	if not (v is Dictionary) or not v.has("curve"):
+		_set_status("这条连接没有手动弧度")
+		queue_redraw()
+		return
+	v.erase("curve")
+	_invalidate_routes()
+	_set_status("已恢复自动弧度")
+	_changed("edit", false)
+
+
+func _begin_bend(key: String, screen: Vector2) -> void:
+	var rk := _route_key_for(key)
+	var ch := _route_chord(rk)
+	if ch.is_empty():
+		return
+	bend_mark_key = rk
+	bend_drag_active = true
+	bend_drag_moved = false
+	selected_cell_id = ""
+	cell_drag_mode = ""
+	hover_bend_key = rk
+	bend_mid = ch.get("mid", Vector2.ZERO)
+	bend_normal = ch.get("normal", Vector2.ZERO)
+	bend_dist = float(ch.get("dist", 1.0))
+	hover_screen = screen
+
+
+## Hit-test visible connection curves in the move tool. Returns the canonical
+## route key, or "" when the pointer is not close enough to a bendable curve.
+func _route_at_screen(screen: Vector2) -> String:
+	_ensure_routes()
+	var best := 10.0
+	var best_key := ""
+	var seen: Dictionary = {}
+	for key in marks.keys():
+		var v = marks[key]
+		if not (v is Dictionary) or str(v.get("target", "")) == "":
+			continue
+		var rk := _route_key_for(str(key))
+		if seen.has(rk):
+			continue
+		seen[rk] = true
+		if int(v.get("target_edge", -1)) >= 0 and _link_is_glued(rk):
+			continue
+		var d := _route_screen_distance(rk, screen)
+		if d < best:
+			best = d
+			best_key = rk
+	return best_key
+
+
 func _cell_handle_pos(c: Dictionary) -> Vector2:
 	var r := float(c.get("radius", 52.0)) * view_zoom
 	var off := Vector2(0, -r - 26.0).rotated(float(c.get("rotation", 0.0)) + map_rotation)
@@ -1117,6 +1268,16 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 			accept_event()
 			return
+		if bend_drag_active:
+			var raw := _map_point(event.position)
+			var off := (raw - bend_mid).dot(bend_normal)
+			var bend := off / maxf(bend_dist * 0.5, 0.001)
+			_set_route_bend(bend_mark_key, bend)
+			bend_drag_moved = true
+			queue_redraw()
+			accept_event()
+			return
+		hover_bend_key = ""
 		if cell_drag_mode != "":
 			if cell_drag_mode == "group":
 				var delta := _map_point(event.position) - _map_point(cell_drag_start)
@@ -1160,8 +1321,11 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 		else:
 			_update_hover(event.position)
-			if brush == "move" and hover_cell_id == "":
-				hover_cell_id = _cell_handle_at(event.position)
+			if brush == "move":
+				if hover_cell_id == "":
+					hover_cell_id = _cell_handle_at(event.position)
+				if hover_cell_id == "":
+					hover_bend_key = _route_at_screen(event.position)
 			if brush == "link" or brush == "erase":
 				hover_link_key = _link_at_screen(event.position)
 				if hover_link_key != "":
@@ -1209,6 +1373,13 @@ func _gui_input(event: InputEvent) -> void:
 					cell_drag_angle = (mb.position - _view_center(hc)).angle()
 				else:
 					var cid := _cell_at_screen(mb.position)
+					if cid == "":
+						var bkey := _route_at_screen(mb.position)
+						if bkey != "":
+							_begin_bend(bkey, mb.position)
+							queue_redraw()
+							accept_event()
+							return
 					if Input.is_key_pressed(KEY_SHIFT) and cid != "":
 						selected_cell_id = cid
 						cell_drag_mode = "group"
@@ -1288,6 +1459,13 @@ func _gui_input(event: InputEvent) -> void:
 				accept_event()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
 			if brush == "move":
+				var bkey := ""
+				if _cell_at_screen(mb.position) == "":
+					bkey = _route_at_screen(mb.position)
+				if bkey != "":
+					_clear_route_bend(bkey)
+					accept_event()
+					return
 				selected_cell_id = ""
 				cell_drag_mode = ""
 				queue_redraw()
@@ -1332,6 +1510,18 @@ func _gui_input(event: InputEvent) -> void:
 				_erase(hover_key)
 				accept_event()
 		elif not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			if bend_drag_active:
+				var moved := bend_drag_moved
+				bend_drag_active = false
+				bend_drag_moved = false
+				bend_mark_key = ""
+				if moved:
+					_set_status("已调整连接弧度 · 右键恢复自动")
+					_changed("edit", false)
+				else:
+					queue_redraw()
+				accept_event()
+				return
 			if cell_drag_mode != "":
 				cell_drag_mode = ""
 				cell_drag_id = ""
@@ -1393,6 +1583,7 @@ func _draw() -> void:
 	_draw_last_edge()
 	_draw_marks()
 	_draw_cell_edit_overlay()
+	_draw_curve_edit_overlay()
 	_draw_target_picker()
 	_draw_drag_preview()
 	_draw_hover()
@@ -1583,11 +1774,55 @@ func _draw_cell_edit_overlay() -> void:
 	Art.text_center(self, GameData.body(), "↻", hp + Vector2(0, 1), 11, Color(TRAIL, 0.95))
 
 
+func _draw_curve_edit_overlay() -> void:
+	if brush != "move" or pending_link_key != "":
+		return
+	var key := bend_mark_key if bend_drag_active else hover_bend_key
+	if key == "" or not marks.has(key):
+		return
+	var rp := _route_points_view(key)
+	if rp.size() < 2:
+		return
+	draw_polyline(rp, Color(TRAIL, 0.14), 10.0, true)
+	draw_polyline(rp, Color(TRAIL, 0.92), 2.2, true)
+	var ch := _route_chord(key)
+	if ch.is_empty():
+		return
+	var p0v: Vector2 = _view_point(ch.get("p0", Vector2.ZERO))
+	var p1v: Vector2 = _view_point(ch.get("p1", Vector2.ZERO))
+	var apex: Vector2 = rp[int(rp.size() / 2)]
+	Art.dashed_line(self, p0v, apex, Color(TRAIL, 0.34), 1.2, 5.0, 4.0, time * 6.0)
+	Art.dashed_line(self, apex, p1v, Color(TRAIL, 0.34), 1.2, 5.0, 4.0, time * 6.0)
+	for ep in [p0v, p1v]:
+		draw_circle(ep, 4.0, Color(PAPER, 0.92), true)
+		draw_arc(ep, 4.0, 0, TAU, 18, Color(TRAIL, 0.72), 1.4, true)
+	draw_circle(apex, 11.0, Color(TRAIL, 0.12), true)
+	draw_circle(apex, 7.5, Color(PAPER, 0.97), true)
+	draw_arc(apex, 7.5, 0, TAU, 24, Color(TRAIL, 0.95), 2.0, true)
+	Art.text_center(self, GameData.body(), "↔", apex + Vector2(0, 1), 10, Color(TRAIL, 0.95))
+	var text := "松开完成弧度调整" if bend_drag_active else "拖动调整连接弧度 · 右键恢复自动"
+	_draw_bend_tooltip(text, apex)
+
+
+func _draw_bend_tooltip(text: String, anchor: Vector2) -> void:
+	var tw: float = GameData.body().get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x
+	var size := Vector2(tw + 24, 28)
+	var p := anchor + Vector2(18, -42)
+	if p.x + size.x > 1510:
+		p.x = anchor.x - size.x - 12
+	if p.y < 62:
+		p.y = anchor.y + 20
+	if p.y + size.y > 720:
+		p.y = anchor.y - size.y - 16
+	Art.round_rect(self, Rect2(p, size), Color(0.10, 0.20, 0.19, 0.96), Color(TRAIL, 0.85), 7, 1)
+	draw_string(GameData.body(), p + Vector2(12, 19), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.84, 0.98, 0.94, 0.98))
+
+
 func _ensure_routes() -> void:
 	if not _routes_dirty:
 		return
 	var now := Time.get_ticks_msec()
-	if not _routes.is_empty() and now - _routes_built_ms < 70:
+	if not _routes.is_empty() and not bend_drag_active and now - _routes_built_ms < 70:
 		return
 	_routes_built_ms = now
 	_routes_dirty = false
@@ -1635,7 +1870,12 @@ func _ensure_routes() -> void:
 				if str(back) < str(key):
 					continue
 			p1 = (tpts[target_edge] + tpts[(target_edge + 1) % tpts.size()]) * 0.5
-		var route := _compute_route(p0, p1, str(parts[0]), target)
+		var curve := float(v.get("curve", 0.0))
+		var route: PackedVector2Array
+		if v.has("curve"):
+			route = _manual_route(p0, p1, clampf(curve, -1.6, 1.6))
+		else:
+			route = _compute_route(p0, p1, str(parts[0]), target)
 		_routes[str(key)] = route
 		for p in route:
 			_route_grid_add(p)
@@ -1934,6 +2174,8 @@ func _draw_drag_preview() -> void:
 func _draw_hover() -> void:
 	if brush == "cell" or pending_link_key != "" or hover_key == "":
 		return
+	if brush == "move" and hover_bend_key != "":
+		return
 	var parts := LevelModel.split_edge_key(hover_key)
 	var c := _cell_by_id(str(parts[0]))
 	if c.is_empty():
@@ -2015,7 +2257,7 @@ func _draw_footer() -> void:
 		idx += 1
 	var hint := "画格：点边贴邻 / 空白拖出　·　连接：点两边，跨块自动粘合 / 同块虚线　·　移动：拖格子，拖圆点旋转"
 	draw_string(GameData.body(), Vector2(716, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
-	draw_string(GameData.body(), Vector2(716, 810), "点格内＝本格；R 标记；中键/右键拖空白＝平移；移动工具拖空白也平移，Shift 拖粘连块，滚轮缩放。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
+	draw_string(GameData.body(), Vector2(716, 810), "点格内＝本格；R 标记；中键/右键拖空白＝平移；移动工具拖连接线＝调弧度，右键恢复自动；Shift 拖粘连块，滚轮缩放。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
 
 
