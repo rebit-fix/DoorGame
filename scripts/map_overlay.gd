@@ -44,6 +44,12 @@ var cell_drag_origins: Dictionary = {}
 ## map's edge frame and are highlighted. The whole drawing rotates rigidly.
 var map_cells: Array = []
 var marks: Dictionary = {}
+## Cached curved routes (raw paper coordinates) for map connections.
+var _routes: Dictionary = {}
+var _routes_dirty: bool = true
+var _routes_built_ms: int = 0
+var _route_obstacles: Array = []
+var _route_grid: Dictionary = {}
 ## The edge used by the most recent move. Drawn only if the previous game cell
 ## has at least one hand-drawn representation in the map.
 var last_from_cell: String = ""
@@ -115,7 +121,12 @@ func setup(level: LevelModel) -> void:
 	selected_cell_id = ""
 	cell_drag_origins.clear()
 	clear_last_edge()
+	_invalidate_routes()
 	queue_redraw()
+
+
+func _invalidate_routes() -> void:
+	_routes_dirty = true
 
 
 func set_last_edge(from_cell: String, from_edge: int, to_cell: String, to_edge: int) -> void:
@@ -155,6 +166,7 @@ func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: D
 		view_pan = Vector2.ZERO
 		_refresh_view_rotation()
 	_sync_all_representations()
+	_invalidate_routes()
 	queue_redraw()
 
 
@@ -173,6 +185,7 @@ func _refresh_view_rotation() -> void:
 		if str(c.get("game_cell", "")) == current_id:
 			c["rotation"] = ref_rot
 	_refresh_global_alignment()
+	_invalidate_routes()
 
 
 func _refresh_global_alignment() -> void:
@@ -238,6 +251,7 @@ func _rotate_same_game_clusters(ref_id: String, game_cell_id: String, delta: flo
 		_rotate_cluster(cl, _cell_center(c), delta)
 		for id in cl:
 			processed[id] = true
+	_invalidate_routes()
 	queue_redraw()
 
 
@@ -294,6 +308,7 @@ func _sync_group_clusters(game_cell_id: String, ref_id: String = "") -> void:
 			cc["radius"] = float(cc.get("radius", 52.0)) * scale
 		for id in cl:
 			processed[id] = true
+	_invalidate_routes()
 	queue_redraw()
 
 
@@ -695,6 +710,7 @@ func _changed(kind: String, play_sound: bool = true) -> void:
 				v["target_edge"] = -1
 		if target == "" and not unsure:
 			marks.erase(key)
+	_invalidate_routes()
 	marks_changed.emit()
 	if play_sound:
 		mark_placed.emit(kind)
@@ -945,6 +961,7 @@ func _edge_mid_view(c: Dictionary, edge: int) -> Vector2:
 
 
 func _link_at_screen(screen: Vector2) -> String:
+	_ensure_routes()
 	var best := 9.0
 	var best_key := ""
 	for key in marks.keys():
@@ -964,8 +981,7 @@ func _link_at_screen(screen: Vector2) -> String:
 		var tm := _edge_mid_view(tc, target_edge)
 		var d := minf(screen.distance_to(sm), screen.distance_to(tm))
 		if not _link_is_glued(str(key)):
-			var q := Geometry2D.get_closest_point_to_segment(screen, sm, tm)
-			d = minf(d, screen.distance_to(q))
+			d = minf(d, _route_screen_distance(str(key), screen))
 		if d < best:
 			best = d
 			best_key = str(key)
@@ -1129,6 +1145,7 @@ func _gui_input(event: InputEvent) -> void:
 						_rotate_same_game_clusters(cell_drag_id, game_cell, step)
 					else:
 						dc["rotation"] = target_rot
+			_invalidate_routes()
 			queue_redraw()
 			accept_event()
 			return
@@ -1566,7 +1583,200 @@ func _draw_cell_edit_overlay() -> void:
 	Art.text_center(self, GameData.body(), "↻", hp + Vector2(0, 1), 11, Color(TRAIL, 0.95))
 
 
+func _ensure_routes() -> void:
+	if not _routes_dirty:
+		return
+	var now := Time.get_ticks_msec()
+	if not _routes.is_empty() and now - _routes_built_ms < 70:
+		return
+	_routes_built_ms = now
+	_routes_dirty = false
+	_routes.clear()
+	_route_grid.clear()
+	_route_obstacles.clear()
+	for c in map_cells:
+		var pts := _cell_verts(c)
+		if pts.size() < 3:
+			continue
+		var r := Rect2(pts[0], Vector2.ZERO)
+		for p in pts:
+			r = r.expand(p)
+		_route_obstacles.append({"id": str(c.get("id", "")), "pts": pts, "aabb": r})
+	var keys := marks.keys()
+	keys.sort()
+	for key in keys:
+		var parts := LevelModel.split_edge_key(str(key))
+		var src := _cell_by_id(str(parts[0]))
+		var v = marks[key]
+		if src.is_empty() or not (v is Dictionary):
+			continue
+		var target := str(v.get("target", ""))
+		if target == "":
+			continue
+		var tc := _cell_by_id(target)
+		if tc.is_empty():
+			continue
+		var se := int(parts[1])
+		var spts := _cell_verts(src)
+		if se < 0 or se >= spts.size():
+			continue
+		var p0 := (spts[se] + spts[(se + 1) % spts.size()]) * 0.5
+		var target_edge := int(v.get("target_edge", -1))
+		var p1 := _cell_center(tc)
+		if target_edge >= 0:
+			var tpts := _cell_verts(tc)
+			if target_edge >= tpts.size():
+				continue
+			if _link_is_glued(str(key)):
+				continue
+			var back := LevelModel.edge_key(target, target_edge)
+			var bv = marks.get(back, null)
+			if bv is Dictionary and str(bv.get("target", "")) == str(parts[0]) and int(bv.get("target_edge", -1)) == se:
+				if str(back) < str(key):
+					continue
+			p1 = (tpts[target_edge] + tpts[(target_edge + 1) % tpts.size()]) * 0.5
+		var route := _compute_route(p0, p1, str(parts[0]), target)
+		_routes[str(key)] = route
+		for p in route:
+			_route_grid_add(p)
+
+
+func _route_grid_key(p: Vector2) -> Vector2i:
+	return Vector2i(int(floor(p.x / 16.0)), int(floor(p.y / 16.0)))
+
+
+func _route_grid_add(p: Vector2) -> void:
+	var k := _route_grid_key(p)
+	if not _route_grid.has(k):
+		_route_grid[k] = []
+	(_route_grid[k] as Array).append(p)
+
+
+func _route_blocked(p: Vector2, src_id: String, tgt_id: String) -> bool:
+	for o in _route_obstacles:
+		var oid := str(o.get("id", ""))
+		if oid == src_id or oid == tgt_id:
+			continue
+		var aabb: Rect2 = (o.get("aabb", Rect2()) as Rect2).grow(6.0)
+		if not aabb.has_point(p):
+			continue
+		var pts: PackedVector2Array = o.get("pts", PackedVector2Array())
+		if Geometry2D.is_point_in_polygon(p, pts):
+			return true
+		for i in range(pts.size()):
+			var q := Geometry2D.get_closest_point_to_segment(p, pts[i], pts[(i + 1) % pts.size()])
+			if p.distance_to(q) < 5.0:
+				return true
+	return false
+
+
+func _route_overlap_near(p: Vector2) -> int:
+	var n := 0
+	var k := _route_grid_key(p)
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			var key := Vector2i(k.x + dx, k.y + dy)
+			if not _route_grid.has(key):
+				continue
+			for q in _route_grid[key]:
+				if p.distance_squared_to(q) < 100.0:
+					n += 1
+	return n
+
+
+func _quad_curve(p0: Vector2, c: Vector2, p1: Vector2, steps: int) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in range(steps + 1):
+		var t := float(i) / float(steps)
+		var u := 1.0 - t
+		out.append(p0 * (u * u) + c * (2.0 * u * t) + p1 * (t * t))
+	return out
+
+
+func _cubic_curve(p0: Vector2, c0: Vector2, c1: Vector2, p1: Vector2, steps: int) -> PackedVector2Array:
+	var out := PackedVector2Array()
+	for i in range(steps + 1):
+		var t := float(i) / float(steps)
+		var u := 1.0 - t
+		out.append(p0 * (u * u * u) + c0 * (3.0 * u * u * t) + c1 * (3.0 * u * t * t) + p1 * (t * t * t))
+	return out
+
+
+func _compute_route(p0: Vector2, p1: Vector2, src_id: String, tgt_id: String) -> PackedVector2Array:
+	var d := p1 - p0
+	var dist := d.length()
+	if dist < 8.0:
+		return PackedVector2Array([p0, p1])
+	var nrm := Vector2(-d.y, d.x) / dist
+	var steps := clampi(int(dist / 12.0) + 10, 12, 40)
+	var candidates: Array = []
+	for k in [0.0, 0.12, -0.12, 0.24, -0.24, 0.38, -0.38, 0.55, -0.55, 0.78, -0.78, 1.0, -1.0]:
+		var kf := float(k)
+		var c: Vector2 = (p0 + p1) * 0.5 + nrm * (kf * dist)
+		candidates.append({"pts": _quad_curve(p0, c, p1, steps), "bend": absf(kf)})
+	for k in [0.28, 0.5, 0.72]:
+		for sgn in [1.0, -1.0]:
+			var kf2 := float(k) * float(sgn)
+			var c0: Vector2 = p0.lerp(p1, 0.34) + nrm * (kf2 * dist)
+			var c1: Vector2 = p0.lerp(p1, 0.66) + nrm * (kf2 * dist)
+			candidates.append({"pts": _cubic_curve(p0, c0, c1, p1, steps), "bend": float(k) * 1.1})
+	var best_cost := INF
+	var best := PackedVector2Array([p0, p1])
+	for cand in candidates:
+		var pts: PackedVector2Array = cand.get("pts", PackedVector2Array())
+		var hits := 0
+		var overlap := 0
+		for i in range(2, pts.size() - 2):
+			var p := pts[i]
+			if _route_blocked(p, src_id, tgt_id):
+				hits += 1
+			overlap += _route_overlap_near(p)
+		var cost := float(hits) * 1000.0 + float(overlap) * 22.0 + float(cand.get("bend", 0.0)) * 10.0 + dist * 0.02
+		if float(cand.get("bend", 0.0)) < 0.05:
+			cost += 12.0
+		if cost < best_cost:
+			best_cost = cost
+			best = pts
+	return best
+
+
+func _route_points_view(key: String) -> PackedVector2Array:
+	var raw: PackedVector2Array = _routes.get(key, PackedVector2Array())
+	if raw.size() < 2:
+		return PackedVector2Array()
+	var out := PackedVector2Array()
+	for p in raw:
+		out.append(_view_point(p))
+	return out
+
+
+func _draw_route_curve(pts: PackedVector2Array, color: Color, width: float, dashed: bool, phase: float = 0.0) -> void:
+	if pts.size() < 2:
+		return
+	if not dashed:
+		draw_polyline(pts, color, width, true)
+		return
+	var acc := 0.0
+	for i in range(pts.size() - 1):
+		Art.dashed_line(self, pts[i], pts[i + 1], color, width, 5.0, 4.0, phase + acc)
+		acc += pts[i].distance_to(pts[i + 1])
+
+
+func _route_screen_distance(key: String, screen: Vector2) -> float:
+	var raw: PackedVector2Array = _routes.get(key, PackedVector2Array())
+	if raw.size() < 2:
+		return 999999.0
+	var best := 999999.0
+	for i in range(raw.size() - 1):
+		var a := _view_point(raw[i])
+		var b := _view_point(raw[i + 1])
+		var q := Geometry2D.get_closest_point_to_segment(screen, a, b)
+		best = minf(best, screen.distance_to(q))
+	return best
+
+
 func _draw_marks() -> void:
+	_ensure_routes()
 	var link_targets: Dictionary = {}
 	for key in marks.keys():
 		var mv = marks[key]
@@ -1607,12 +1817,18 @@ func _draw_marks() -> void:
 						draw_line(a, b, Color(link_col, 0.62 if hl else 0.52), 4.2 if hl else 3.6, true)
 						draw_line(ta, tb, Color(link_col, 0.62 if hl else 0.52), 4.2 if hl else 3.6, true)
 						if not _link_is_glued(key):
-							Art.dashed_line(self, mid, tm, Color(link_col, 0.9 if hl else 0.62), 2.2 if hl else 1.5, 5.0, 4.0, 0.0)
+							var rp := _route_points_view(key)
+							if rp.size() >= 2:
+								_draw_route_curve(rp, Color(link_col, 0.9 if hl else 0.62), 2.2 if hl else 1.5, true, 0.0)
 						_draw_link_dot(mid, hl)
 						_draw_link_dot(tm, hl)
 					else:
 						var tp := _view_center(tc)
-						draw_line(mid, tp, Color(LINK, 0.72), 1.6, true)
+						var rp2 := _route_points_view(key)
+						if rp2.size() >= 2:
+							_draw_route_curve(rp2, Color(LINK, 0.72), 1.6, false, 0.0)
+						else:
+							draw_line(mid, tp, Color(LINK, 0.72), 1.6, true)
 						draw_circle(mid, 4.0, Color(LINK, 0.9), true)
 						draw_circle(mid, 1.8, Color(PAPER, 0.95), true)
 						draw_circle(tp, 5.5, Color(PAPER, 0.9), true)
@@ -1645,17 +1861,23 @@ func _draw_target_picker() -> void:
 			if target_hover_cell != "":
 				var tc := _cell_by_id(target_hover_cell)
 				if not tc.is_empty():
-					var smid := (a + b) * 0.5
+					_ensure_routes()
+					var sraw := _cell_verts(src_cell)
+					var p0 := (sraw[i] + sraw[(i + 1) % sraw.size()]) * 0.5
+					var p1 := _cell_center(tc)
 					var tpts := _view_verts(tc)
 					if target_hover_edge >= 0 and target_hover_edge < tpts.size():
 						var ta := tpts[target_hover_edge]
 						var tb := tpts[(target_hover_edge + 1) % tpts.size()]
-						var tm := (ta + tb) * 0.5
 						draw_line(ta, tb, Color(GOLD, 0.22), 12.0, true)
 						draw_line(ta, tb, Color(GOLD, 0.95), 2.6, true)
-						Art.dashed_line(self, smid, tm, Color(GOLD, 0.52), 1.6, 5.0, 5.0, time * 8.0)
-					else:
-						Art.dashed_line(self, smid, _view_center(tc), Color(GOLD, 0.42), 1.4, 5.0, 5.0, time * 8.0)
+						var traw := _cell_verts(tc)
+						p1 = (traw[target_hover_edge] + traw[(target_hover_edge + 1) % traw.size()]) * 0.5
+					var preview := _compute_route(p0, p1, str(parts[0]), target_hover_cell)
+					var vp := PackedVector2Array()
+					for pp in preview:
+						vp.append(_view_point(pp))
+					_draw_route_curve(vp, Color(GOLD, 0.52), 1.6, true, time * 8.0)
 	for c in map_cells:
 		var cid := str(c.get("id", ""))
 		var p := _view_center(c)
