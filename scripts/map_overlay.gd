@@ -19,6 +19,12 @@ var visited: Dictionary = {}
 var scene_rotation: float = 0.0
 var map_rotation: float = 0.0
 var _map_pivot: Vector2 = Vector2(800, 450)
+## Screen-space pan of the whole drawing. It is reset when the player moves to
+## another game cell, so the current cell sits at the paper centre by default.
+var view_pan: Vector2 = Vector2.ZERO
+var panning: bool = false
+var pan_button: int = 0
+var pan_last: Vector2 = Vector2.ZERO
 ## Player-drawn map cells. Plain dictionaries so they round-trip through JSON:
 ## { "id": "m1", "center": [x, y], "radius": 52.0, "rotation": 0.0,
 ##   "sides": 6, "game_cell": "w1" }
@@ -103,7 +109,9 @@ func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: D
 	if map_cells.is_empty():
 		map_rotation = 0.0
 		_map_pivot = paper_rect.get_center()
+		view_pan = Vector2.ZERO
 	if align:
+		view_pan = Vector2.ZERO
 		_refresh_view_rotation()
 	queue_redraw()
 
@@ -151,6 +159,8 @@ func open() -> void:
 	target_hover_cell = ""
 	target_hover_edge = -1
 	drag_active = false
+	panning = false
+	pan_button = 0
 	_status_text = ""
 	_status_timer = 0.0
 	queue_redraw()
@@ -165,6 +175,8 @@ func close() -> void:
 	target_hover_cell = ""
 	target_hover_edge = -1
 	drag_active = false
+	panning = false
+	pan_button = 0
 
 
 func is_choosing_target() -> bool:
@@ -516,12 +528,14 @@ func _cell_edges(c: Dictionary) -> Array:
 	return out
 
 
-## The drawing is rotated as one rigid sheet around the current drawn cell.
-## These helpers map raw paper coordinates to what is actually shown on screen.
+## The drawing is rotated as one rigid sheet. The current cell's pivot is placed
+## at the paper centre by default (view_pan = 0); dragging the map changes
+## view_pan without changing any stored paper coordinate.
 func _view_point(p: Vector2) -> Vector2:
+	var origin := paper_rect.get_center() + view_pan
 	if absf(map_rotation) < 0.000001:
-		return p
-	return _map_pivot + (p - _map_pivot).rotated(map_rotation)
+		return origin + (p - _map_pivot)
+	return origin + (p - _map_pivot).rotated(map_rotation)
 
 
 func _view_center(c: Dictionary) -> Vector2:
@@ -530,7 +544,10 @@ func _view_center(c: Dictionary) -> Vector2:
 
 func _view_verts(c: Dictionary) -> PackedVector2Array:
 	if absf(map_rotation) < 0.000001:
-		return _cell_verts(c)
+		var out0 := PackedVector2Array()
+		for p in _cell_verts(c):
+			out0.append(_view_point(p))
+		return out0
 	var out := PackedVector2Array()
 	for p in _cell_verts(c):
 		out.append(_view_point(p))
@@ -538,9 +555,10 @@ func _view_verts(c: Dictionary) -> PackedVector2Array:
 
 
 func _map_point(screen: Vector2) -> Vector2:
+	var origin := paper_rect.get_center() + view_pan
 	if absf(map_rotation) < 0.000001:
-		return screen
-	return _map_pivot + (screen - _map_pivot).rotated(-map_rotation)
+		return _map_pivot + (screen - origin)
+	return _map_pivot + (screen - origin).rotated(-map_rotation)
 
 
 func _clean_cells() -> void:
@@ -824,6 +842,12 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		hover_screen = event.position
 		hover_link_key = ""
+		if panning:
+			view_pan += event.position - pan_last
+			pan_last = event.position
+			queue_redraw()
+			accept_event()
+			return
 		if drag_active:
 			drag_now = event.position
 			queue_redraw()
@@ -842,6 +866,19 @@ func _gui_input(event: InputEvent) -> void:
 		accept_event()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
+		if panning:
+			if not mb.pressed and mb.button_index == pan_button:
+				panning = false
+				pan_button = 0
+			accept_event()
+			return
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_MIDDLE:
+			if panel_rect.has_point(mb.position):
+				panning = true
+				pan_button = MOUSE_BUTTON_MIDDLE
+				pan_last = mb.position
+				accept_event()
+			return
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			# tool pills are always active
 			for b in _brush_rects.keys():
@@ -914,6 +951,16 @@ func _gui_input(event: InputEvent) -> void:
 				var lk := _link_at_screen(mb.position)
 				if lk != "":
 					_disconnect_link(lk)
+					accept_event()
+					return
+			if paper_rect.has_point(mb.position):
+				var pan_link := _link_at_screen(mb.position)
+				var pan_edge := _edge_at_screen(mb.position)
+				var pan_cell := _cell_at_screen(mb.position)
+				if pan_link == "" and pan_edge == "" and pan_cell == "":
+					panning = true
+					pan_button = MOUSE_BUTTON_RIGHT
+					pan_last = mb.position
 					accept_event()
 					return
 			hover_screen = mb.position
@@ -1311,7 +1358,7 @@ func _draw_footer() -> void:
 		idx += 1
 	var hint := "画格：点格边＝贴邻；空白点一下或拖出　·　连接：点两边＝同一条边，点连线粘合 / 右键断开"
 	draw_string(GameData.body(), Vector2(700, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
-	draw_string(GameData.body(), Vector2(700, 810), "点格内＝标为本格（同一格可多个）；R 标记/取消。擦除：点标记边删标记；点格内/无边删格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
+	draw_string(GameData.body(), Vector2(700, 810), "点格内＝本格（可多个）；R 标记/取消；中键/右键拖空白＝移动地图；擦除点标记边/格内删。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
 
 

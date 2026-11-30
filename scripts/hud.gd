@@ -366,6 +366,7 @@ func _build_pause_overlay() -> void:
 	v.add_child(_control_row("空格 / 1–4", "地图工具：画格 / 连接 / 待确认 / 擦除"))
 	v.add_child(_control_row("画格", "点边贴邻 / 空白点一下即画；拖动定大小；Q 切换六/方"))
 	v.add_child(_control_row("连接", "点两边＝同一条边；点连线粘合；右键断开"))
+	v.add_child(_control_row("移动地图", "中键拖拽 / 右键拖空白"))
 	v.add_child(_control_row("R / 点格内", "标记/取消本格（同一格可多个）"))
 	v.add_child(_control_row("擦除 / Esc", "点边删标记 / 点格内删格；Esc 返回"))
 	var gap2 := Control.new()
