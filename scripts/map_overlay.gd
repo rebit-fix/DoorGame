@@ -191,9 +191,60 @@ func _refresh_global_alignment() -> void:
 	map_rotation = wrapf(target_edge - drawn_edge, -PI, PI)
 
 
-## All drawn cells that mean the same game cell are clones of one another:
-## they must have exactly the same rotation (priority) and the same radius.
-func _sync_representations(game_cell_id: String, ref_id: String = "") -> void:
+func _sync_all_representations() -> void:
+	var seen: Dictionary = {}
+	for c in map_cells:
+		var gid := str(c.get("game_cell", ""))
+		if gid == "" or seen.has(gid):
+			continue
+		seen[gid] = true
+		_sync_group_clusters(gid)
+
+
+func _rotate_cluster(ids: Array[String], pivot: Vector2, delta: float) -> void:
+	if absf(delta) < 0.000001:
+		return
+	for id in ids:
+		var c := _cell_by_id(id)
+		if c.is_empty():
+			continue
+		var cen := _cell_center(c)
+		var nc := pivot + (cen - pivot).rotated(delta)
+		c["center"] = [nc.x, nc.y]
+		c["rotation"] = wrapf(float(c.get("rotation", 0.0)) + delta, -PI, PI)
+
+
+## Rotate the reference cell and every glued structure that contains another
+## drawn representation of the same game cell. All representations therefore
+## keep the same rotation, and their attached blocks rotate as a whole.
+func _rotate_same_game_clusters(ref_id: String, game_cell_id: String, delta: float) -> void:
+	if game_cell_id == "" or absf(delta) < 0.000001:
+		return
+	var ref := _cell_by_id(ref_id)
+	if ref.is_empty():
+		return
+	var processed: Dictionary = {}
+	var ref_cluster := _cell_cluster(ref_id)
+	_rotate_cluster(ref_cluster, _cell_center(ref), delta)
+	for id in ref_cluster:
+		processed[id] = true
+	for c in map_cells:
+		if str(c.get("game_cell", "")) != game_cell_id:
+			continue
+		var cid := str(c.get("id", ""))
+		if cid == ref_id or processed.has(cid):
+			continue
+		var cl := _cell_cluster(cid)
+		_rotate_cluster(cl, _cell_center(c), delta)
+		for id in cl:
+			processed[id] = true
+	queue_redraw()
+
+
+## Make other representations match ref in rotation and radius. If a
+## representation is part of a glued block, the whole block is rotated and
+## scaled around that representation's centre.
+func _sync_group_clusters(game_cell_id: String, ref_id: String = "") -> void:
 	if game_cell_id == "":
 		return
 	var reps: Array = []
@@ -207,25 +258,43 @@ func _sync_representations(game_cell_id: String, ref_id: String = "") -> void:
 		ref = _cell_by_id(ref_id)
 	if ref.is_empty() or str(ref.get("game_cell", "")) != game_cell_id:
 		ref = reps[0]
-	var r_radius := float(ref.get("radius", 52.0))
+	var ref_cluster := _cell_cluster(str(ref.get("id", "")))
+	var processed: Dictionary = {}
+	for id in ref_cluster:
+		processed[id] = true
 	var r_rot := float(ref.get("rotation", 0.0))
-	var ref_id_str := str(ref.get("id", ""))
+	var r_radius := float(ref.get("radius", 52.0))
 	for c in reps:
-		if str(c.get("id", "")) == ref_id_str:
+		var cid := str(c.get("id", ""))
+		if cid == str(ref.get("id", "")):
 			continue
-		c["rotation"] = r_rot
-		c["radius"] = r_radius
+		if ref_cluster.has(cid):
+			# Same rigid cluster: force the shared rotation/size. If this makes
+			# an edge no longer coincide, the link remains as a dashed line.
+			c["rotation"] = r_rot
+			c["radius"] = r_radius
+			continue
+		if processed.has(cid):
+			continue
+		var delta := wrapf(r_rot - float(c.get("rotation", 0.0)), -PI, PI)
+		var old_radius := maxf(float(c.get("radius", 52.0)), 0.001)
+		var scale := r_radius / old_radius
+		if absf(delta) < 0.000001 and absf(scale - 1.0) < 0.000001:
+			continue
+		var cl := _cell_cluster(cid)
+		var pivot := _cell_center(c)
+		for id in cl:
+			var cc := _cell_by_id(id)
+			if cc.is_empty():
+				continue
+			var cen := _cell_center(cc)
+			var nc := pivot + (cen - pivot).rotated(delta) * scale
+			cc["center"] = [nc.x, nc.y]
+			cc["rotation"] = wrapf(float(cc.get("rotation", 0.0)) + delta, -PI, PI)
+			cc["radius"] = float(cc.get("radius", 52.0)) * scale
+		for id in cl:
+			processed[id] = true
 	queue_redraw()
-
-
-func _sync_all_representations() -> void:
-	var seen: Dictionary = {}
-	for c in map_cells:
-		var gid := str(c.get("game_cell", ""))
-		if gid == "" or seen.has(gid):
-			continue
-		seen[gid] = true
-		_sync_representations(gid)
 
 
 func open() -> void:
@@ -536,7 +605,22 @@ func _glue_link(key: String) -> bool:
 		c["center"] = [nc.x, nc.y]
 		c["radius"] = float(c.get("radius", 52.0)) * s
 		c["rotation"] = wrapf(float(c.get("rotation", 0.0)) + rot, -PI, PI)
-	_sync_all_representations()
+	var affected: Dictionary = {}
+	for id in ids:
+		var ac := _cell_by_id(id)
+		if ac.is_empty():
+			continue
+		var gid := str(ac.get("game_cell", ""))
+		if gid != "":
+			affected[gid] = true
+	for gid in affected.keys():
+		var ref_id := ""
+		for id in ids:
+			var rc := _cell_by_id(id)
+			if not rc.is_empty() and str(rc.get("game_cell", "")) == str(gid):
+				ref_id = str(rc.get("id", ""))
+				break
+		_sync_group_clusters(str(gid), ref_id)
 	if _link_is_glued(key):
 		_set_status("已粘合两条边")
 	else:
@@ -782,7 +866,7 @@ func _set_current_cell(cid: String, toggle: bool) -> void:
 	else:
 		c["game_cell"] = current_id
 		_set_status("已将这一格标为当前格（同一个游戏格可标多个）")
-	_sync_representations(current_id)
+	_sync_group_clusters(current_id)
 	if hover_screen != Vector2.ZERO:
 		_update_hover(hover_screen)
 	_changed("cell", false)
@@ -1038,9 +1122,13 @@ func _gui_input(event: InputEvent) -> void:
 				else:
 					var ang: float = (event.position - _view_center(dc)).angle()
 					var delta_r := wrapf(ang - cell_drag_angle, -PI, PI)
-					dc["rotation"] = wrapf(cell_drag_rot + delta_r, -PI, PI)
-					if str(dc.get("game_cell", "")) != "":
-						_sync_representations(str(dc.get("game_cell", "")), cell_drag_id)
+					var target_rot := wrapf(cell_drag_rot + delta_r, -PI, PI)
+					var game_cell := str(dc.get("game_cell", ""))
+					if game_cell != "":
+						var step := wrapf(target_rot - float(dc.get("rotation", 0.0)), -PI, PI)
+						_rotate_same_game_clusters(cell_drag_id, game_cell, step)
+					else:
+						dc["rotation"] = target_rot
 			queue_redraw()
 			accept_event()
 			return
