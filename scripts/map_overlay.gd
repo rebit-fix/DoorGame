@@ -26,6 +26,14 @@ var view_pan: Vector2 = Vector2.ZERO
 var panning: bool = false
 var pan_button: int = 0
 var pan_last: Vector2 = Vector2.ZERO
+## Move/rotate tool state.
+var selected_cell_id: String = ""
+var cell_drag_mode: String = ""
+var cell_drag_id: String = ""
+var cell_drag_start: Vector2 = Vector2.ZERO
+var cell_drag_center: Vector2 = Vector2.ZERO
+var cell_drag_rot: float = 0.0
+var cell_drag_angle: float = 0.0
 ## Player-drawn map cells. Plain dictionaries so they round-trip through JSON:
 ## { "id": "m1", "center": [x, y], "radius": 52.0, "rotation": 0.0,
 ##   "sides": 6, "game_cell": "w1" }
@@ -87,10 +95,11 @@ func _ready() -> void:
 			"a": rng.randf_range(0.012, 0.026),
 		})
 	_brush_rects = {
-		"cell": Rect2(150, 760, 124, 40),
-		"link": Rect2(286, 760, 124, 40),
-		"unsure": Rect2(422, 760, 124, 40),
-		"erase": Rect2(558, 760, 112, 40),
+		"cell": Rect2(150, 760, 100, 40),
+		"link": Rect2(262, 760, 100, 40),
+		"unsure": Rect2(374, 760, 100, 40),
+		"erase": Rect2(486, 760, 100, 40),
+		"move": Rect2(598, 760, 100, 40),
 	}
 
 
@@ -184,6 +193,8 @@ func open() -> void:
 	drag_active = false
 	panning = false
 	pan_button = 0
+	cell_drag_mode = ""
+	selected_cell_id = ""
 	_status_text = ""
 	_status_timer = 0.0
 	queue_redraw()
@@ -200,6 +211,8 @@ func close() -> void:
 	drag_active = false
 	panning = false
 	pan_button = 0
+	cell_drag_mode = ""
+	selected_cell_id = ""
 
 
 func is_choosing_target() -> bool:
@@ -218,9 +231,14 @@ func cycle_brush() -> void:
 			brush = "unsure"
 		"unsure":
 			brush = "erase"
+		"erase":
+			brush = "move"
 		_:
 			brush = "cell"
 	drag_active = false
+	cell_drag_mode = ""
+	if brush != "move":
+		selected_cell_id = ""
 	pending_link_key = ""
 	hover_key = ""
 	hover_link_key = ""
@@ -232,7 +250,7 @@ func cycle_brush() -> void:
 
 
 func select_brush(b: String) -> void:
-	if b not in ["cell", "link", "unsure", "erase"]:
+	if b not in ["cell", "link", "unsure", "erase", "move"]:
 		return
 	brush = b
 	drag_active = false
@@ -242,6 +260,9 @@ func select_brush(b: String) -> void:
 	hover_cell_id = ""
 	target_hover_cell = ""
 	target_hover_edge = -1
+	cell_drag_mode = ""
+	if b != "move":
+		selected_cell_id = ""
 	brush_changed.emit(brush)
 	queue_redraw()
 
@@ -755,6 +776,19 @@ func _link_at_screen(screen: Vector2) -> String:
 	return best_key
 
 
+func _cell_handle_pos(c: Dictionary) -> Vector2:
+	var r := float(c.get("radius", 52.0))
+	var off := Vector2(0, -r - 26.0).rotated(float(c.get("rotation", 0.0)) + map_rotation)
+	return _view_center(c) + off
+
+
+func _cell_handle_at(screen: Vector2) -> String:
+	for c in map_cells:
+		if screen.distance_to(_cell_handle_pos(c)) <= 11.0:
+			return str(c.get("id", ""))
+	return ""
+
+
 func _cell_at_screen(screen: Vector2) -> String:
 	for c in map_cells:
 		var pts := _view_verts(c)
@@ -871,6 +905,21 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 			accept_event()
 			return
+		if cell_drag_mode != "":
+			var dc := _cell_by_id(cell_drag_id)
+			if dc.is_empty():
+				cell_drag_mode = ""
+			elif cell_drag_mode == "move":
+				var delta := _map_point(event.position) - _map_point(cell_drag_start)
+				var nc := cell_drag_center + delta
+				dc["center"] = [nc.x, nc.y]
+			else:
+				var ang: float = (event.position - _view_center(dc)).angle()
+				var delta_r := wrapf(ang - cell_drag_angle, -PI, PI)
+				dc["rotation"] = wrapf(cell_drag_rot + delta_r, -PI, PI)
+			queue_redraw()
+			accept_event()
+			return
 		if drag_active:
 			drag_now = event.position
 			queue_redraw()
@@ -882,6 +931,8 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 		else:
 			_update_hover(event.position)
+			if brush == "move" and hover_cell_id == "":
+				hover_cell_id = _cell_handle_at(event.position)
 			if brush == "link" or brush == "erase":
 				hover_link_key = _link_at_screen(event.position)
 				if hover_link_key != "":
@@ -902,6 +953,22 @@ func _gui_input(event: InputEvent) -> void:
 				pan_last = mb.position
 				accept_event()
 			return
+		if mb.pressed and brush == "move" and paper_rect.has_point(mb.position) and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			var cid := _cell_at_screen(mb.position)
+			if cid == "":
+				cid = _cell_handle_at(mb.position)
+			if cid == "":
+				cid = selected_cell_id
+			if cid != "":
+				var wc := _cell_by_id(cid)
+				var step := PI / 12.0
+				if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+					step = -step
+				wc["rotation"] = wrapf(float(wc.get("rotation", 0.0)) + step, -PI, PI)
+				selected_cell_id = cid
+				_changed("edit", false)
+				accept_event()
+				return
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			# tool pills are always active
 			for b in _brush_rects.keys():
@@ -909,6 +976,29 @@ func _gui_input(event: InputEvent) -> void:
 					select_brush(str(b))
 					accept_event()
 					return
+			if brush == "move":
+				var hid := _cell_handle_at(mb.position)
+				if hid != "":
+					var hc := _cell_by_id(hid)
+					selected_cell_id = hid
+					cell_drag_mode = "rotate"
+					cell_drag_id = hid
+					cell_drag_rot = float(hc.get("rotation", 0.0))
+					cell_drag_angle = (mb.position - _view_center(hc)).angle()
+				else:
+					var cid := _cell_at_screen(mb.position)
+					if cid == "":
+						selected_cell_id = ""
+						cell_drag_mode = ""
+					else:
+						selected_cell_id = cid
+						cell_drag_mode = "move"
+						cell_drag_id = cid
+						cell_drag_start = mb.position
+						cell_drag_center = _cell_center(_cell_by_id(cid))
+				queue_redraw()
+				accept_event()
+				return
 			if brush == "link" and pending_link_key == "":
 				var lk := _link_at_screen(mb.position)
 				if lk != "":
@@ -962,6 +1052,12 @@ func _gui_input(event: InputEvent) -> void:
 				_activate_edge(hover_key)
 				accept_event()
 		elif mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
+			if brush == "move":
+				selected_cell_id = ""
+				cell_drag_mode = ""
+				queue_redraw()
+				accept_event()
+				return
 			if brush == "cell" and drag_active:
 				cancel_drag()
 				accept_event()
@@ -1001,6 +1097,12 @@ func _gui_input(event: InputEvent) -> void:
 				_erase(hover_key)
 				accept_event()
 		elif not mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			if cell_drag_mode != "":
+				cell_drag_mode = ""
+				cell_drag_id = ""
+				_changed("edit", false)
+				accept_event()
+				return
 			if drag_active:
 				var dist := drag_start.distance_to(mb.position)
 				var radius := 52.0
@@ -1053,6 +1155,7 @@ func _draw() -> void:
 	_draw_cells()
 	_draw_last_edge()
 	_draw_marks()
+	_draw_cell_edit_overlay()
 	_draw_target_picker()
 	_draw_drag_preview()
 	_draw_hover()
@@ -1204,6 +1307,32 @@ func _draw_last_edge() -> void:
 			var b2 := pts2[(last_to_edge + 1) % pts2.size()]
 			draw_line(a2, b2, Color(col, 0.25), 8.0, true)
 			Art.dashed_line(self, a2, b2, Color(col, 0.6), 1.8, 5.0, 4.0, time * 7.0)
+
+
+func _draw_cell_edit_overlay() -> void:
+	if brush != "move":
+		return
+	var cid := selected_cell_id
+	if cid == "":
+		cid = hover_cell_id
+	if cid == "":
+		return
+	var c := _cell_by_id(cid)
+	if c.is_empty():
+		return
+	var pts := _view_verts(c)
+	if pts.size() < 3:
+		return
+	for i in range(pts.size()):
+		Art.dashed_line(self, pts[i], pts[(i + 1) % pts.size()], Color(TRAIL, 0.55), 1.4, 5.0, 4.0, time * 7.0)
+	var center := _view_center(c)
+	var r := float(c.get("radius", 52.0))
+	var dir := Vector2(0, -1).rotated(float(c.get("rotation", 0.0)) + map_rotation)
+	var hp := center + dir * (r + 26.0)
+	draw_line(center + dir * (r + 2.0), hp - dir * 9.0, Color(TRAIL, 0.55), 1.2, true)
+	draw_circle(hp, 8.5, Color(PAPER, 0.96), true)
+	draw_arc(hp, 8.5, 0, TAU, 24, Color(TRAIL, 0.92), 1.8, true)
+	Art.text_center(self, GameData.body(), "↻", hp + Vector2(0, 1), 11, Color(TRAIL, 0.95))
 
 
 func _draw_marks() -> void:
@@ -1415,24 +1544,24 @@ func _draw_link_tooltip() -> void:
 
 func _draw_footer() -> void:
 	draw_line(Vector2(150, 744), Vector2(1450, 744), Color(INK, 0.18), 1.0, true)
-	var labels := {"cell": "画格", "link": "连接", "unsure": "待确认", "erase": "擦除"}
-	var icons := {"cell": "✎", "link": "↔", "unsure": "?", "erase": "✕"}
-	var keys := ["1", "2", "3", "4"]
+	var labels := {"cell": "画格", "link": "连接", "unsure": "待确认", "erase": "擦除", "move": "移动"}
+	var icons := {"cell": "✎", "link": "↔", "unsure": "?", "erase": "✕", "move": "✥"}
+	var keys := ["1", "2", "3", "4", "5"]
 	var idx := 0
-	for b in ["cell", "link", "unsure", "erase"]:
+	for b in ["cell", "link", "unsure", "erase", "move"]:
 		var r: Rect2 = _brush_rects[b]
 		var active: bool = brush == str(b)
 		var bg: Color = Color(INK, 0.08) if not active else Color(GOLD, 0.14)
 		var bd: Color = Color(INK, 0.22) if not active else Color(GOLD, 0.85)
 		Art.round_rect(self, r, bg, bd, 8, 2 if active else 1)
-		var col: Color = LINK if str(b) == "link" else (AMBER if str(b) == "unsure" else INK)
+		var col: Color = LINK if str(b) == "link" else (AMBER if str(b) == "unsure" else (TRAIL if str(b) == "move" else INK))
 		draw_string(GameData.body(), r.position + Vector2(10, 25), icons[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(col, 0.9))
 		draw_string(GameData.body(), r.position + Vector2(36, 25), labels[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(col, 0.88))
 		draw_string(GameData.mono(), r.position + Vector2(r.size.x - 16, 25), keys[idx], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(INK, 0.45))
 		idx += 1
-	var hint := "画格：点格边＝贴邻；空白点一下或拖出　·　连接：点两边＝同一条边，点连线粘合 / 右键断开"
-	draw_string(GameData.body(), Vector2(700, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
-	draw_string(GameData.body(), Vector2(700, 810), "点格内＝本格（可多个）；R 标记/取消；中键/右键拖空白＝移动地图；擦除点标记边/格内删。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
+	var hint := "画格：点边贴邻 / 空白拖出　·　连接：点两边缝合，点连线粘合/断开　·　移动：拖格子，拖上方圆点旋转"
+	draw_string(GameData.body(), Vector2(716, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
+	draw_string(GameData.body(), Vector2(716, 810), "点格内＝本格；R 标记；中键/右键拖空白＝平移；滚轮转选中格；擦除点标记边/格内删。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
 
 

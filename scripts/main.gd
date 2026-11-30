@@ -418,6 +418,8 @@ func _unhandled_input(event: InputEvent) -> void:
 						map.select_brush("unsure")
 					elif k.keycode == KEY_4 or k.keycode == KEY_KP_4:
 						map.select_brush("erase")
+					elif k.keycode == KEY_5 or k.keycode == KEY_KP_5:
+						map.select_brush("move")
 			State.PAUSE:
 				if k.keycode == KEY_ESCAPE or k.keycode == KEY_ENTER or k.keycode == KEY_SPACE:
 					_resume()
