@@ -354,7 +354,7 @@ func _set_target(cell_id: String, edge: int = -1) -> void:
 	queue_redraw()
 
 
-func _link_component(start_id: String, exclude_id: String) -> Array[String]:
+func _link_component(start_id: String, exclude_id: String, ignore_key: String = "", ignore_key2: String = "") -> Array[String]:
 	var out: Array[String] = []
 	var seen: Dictionary = {start_id: true}
 	var stack: Array[String] = [start_id]
@@ -362,6 +362,8 @@ func _link_component(start_id: String, exclude_id: String) -> Array[String]:
 		var cid: String = stack.pop_back()
 		out.append(cid)
 		for key in marks.keys():
+			if str(key) == ignore_key or str(key) == ignore_key2:
+				continue
 			var parts := LevelModel.split_edge_key(str(key))
 			var v = marks[key]
 			if not (v is Dictionary):
@@ -394,10 +396,10 @@ func _cells_share_edge(a: Dictionary, b: Dictionary) -> bool:
 	return false
 
 
-func _cell_cluster(start_id: String) -> Array[String]:
+func _cell_cluster(start_id: String, ignore_key: String = "", ignore_key2: String = "") -> Array[String]:
 	var group: Dictionary = {}
 	var queue: Array[String] = []
-	for id in _link_component(start_id, ""):
+	for id in _link_component(start_id, "", ignore_key, ignore_key2):
 		if not group.has(id):
 			group[id] = true
 			queue.append(id)
@@ -417,6 +419,12 @@ func _cell_cluster(start_id: String) -> Array[String]:
 	for id in group.keys():
 		out.append(str(id))
 	return out
+
+
+func _same_structure(a_id: String, b_id: String, ignore_key: String = "", ignore_key2: String = "") -> bool:
+	if a_id == "" or b_id == "":
+		return false
+	return _cell_cluster(a_id, ignore_key, ignore_key2).has(b_id)
 
 
 func _link_is_glued(key: String) -> bool:
@@ -464,6 +472,10 @@ func _glue_link(key: String) -> bool:
 		return false
 	if _link_is_glued(key):
 		_set_status("这两条边已经粘合")
+		return false
+	var back_key := LevelModel.edge_key(target, target_edge)
+	if _same_structure(str(parts[0]), target, key, back_key):
+		_set_status("这两格已经在同一粘连块里，不再自动粘合")
 		return false
 	var p0 := spts[src_edge]
 	var p1 := spts[(src_edge + 1) % spts.size()]
@@ -824,6 +836,9 @@ func _link_at_screen(screen: Vector2) -> String:
 		var sm := _edge_mid_view(src, int(parts[1]))
 		var tm := _edge_mid_view(tc, target_edge)
 		var d := minf(screen.distance_to(sm), screen.distance_to(tm))
+		if not _link_is_glued(str(key)):
+			var q := Geometry2D.get_closest_point_to_segment(screen, sm, tm)
+			d = minf(d, screen.distance_to(q))
 		if d < best:
 			best = d
 			best_key = str(key)
@@ -1449,8 +1464,8 @@ func _draw_marks() -> void:
 					var tpts := _view_verts(tc)
 					if target_edge >= 0 and target_edge < tpts.size():
 						# Both edges are the same edge: highlight both edges and
-						# put a matching dot on each edge midpoint. No line is
-						# drawn between the midpoints.
+						# put a matching dot on each. If they are not currently
+						# glued together, keep them connected by a dashed line.
 						var ta := tpts[target_edge]
 						var tb := tpts[(target_edge + 1) % tpts.size()]
 						var tm := (ta + tb) * 0.5
@@ -1458,6 +1473,8 @@ func _draw_marks() -> void:
 						var link_col: Color = GOLD if hl else LINK
 						draw_line(a, b, Color(link_col, 0.62 if hl else 0.52), 4.2 if hl else 3.6, true)
 						draw_line(ta, tb, Color(link_col, 0.62 if hl else 0.52), 4.2 if hl else 3.6, true)
+						if not _link_is_glued(key):
+							Art.dashed_line(self, mid, tm, Color(link_col, 0.9 if hl else 0.62), 2.2 if hl else 1.5, 5.0, 4.0, 0.0)
 						_draw_link_dot(mid, hl)
 						_draw_link_dot(tm, hl)
 					else:
@@ -1641,7 +1658,7 @@ func _draw_footer() -> void:
 		draw_string(GameData.body(), r.position + Vector2(36, 25), labels[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(col, 0.88))
 		draw_string(GameData.mono(), r.position + Vector2(r.size.x - 16, 25), keys[idx], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(INK, 0.45))
 		idx += 1
-	var hint := "画格：点边贴邻 / 空白拖出　·　连接：点两边自动粘合，右键断开　·　移动：拖格子，拖圆点旋转"
+	var hint := "画格：点边贴邻 / 空白拖出　·　连接：点两边，跨块自动粘合 / 同块虚线　·　移动：拖格子，拖圆点旋转"
 	draw_string(GameData.body(), Vector2(716, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
 	draw_string(GameData.body(), Vector2(716, 810), "点格内＝本格；R 标记；中键/右键拖空白＝平移；移动工具拖空白也平移，Shift 拖粘连块，滚轮缩放。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))

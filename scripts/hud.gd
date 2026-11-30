@@ -365,7 +365,7 @@ func _build_pause_overlay() -> void:
 	v.add_child(_control_row("Tab / M", "呼出半透明手绘地图"))
 	v.add_child(_control_row("空格 / 1–5", "地图工具：画格 / 连接 / 待确认 / 擦除 / 移动"))
 	v.add_child(_control_row("画格", "点边贴邻 / 空白点一下即画；拖动定大小；Q 切换六/方"))
-	v.add_child(_control_row("连接", "点两边自动粘合；右键断开"))
+	v.add_child(_control_row("连接", "点两边；跨块自动粘合，同块只画虚线"))
 	v.add_child(_control_row("移动地图", "拖空白 / 中键 / 右键平移；滚轮缩放"))
 	v.add_child(_control_row("移动素材", "拖格子移动；拖圆点旋转；Shift 拖粘连块"))
 	v.add_child(_control_row("R / 点格内", "标记/取消本格（同一格可多个）"))
