@@ -29,19 +29,6 @@ var _has_pending_orientation: bool = false
 ## Edge index on the destination cell that was shared with the cell we left.
 var arrival_edge: int = -1
 
-## The cell we just came from. It stays attached across the edge we entered, so
-## the previous and current cell keep exactly the same relative placement while
-## the camera moves.
-var _trail_id: String = ""
-var _trail_center: Vector2 = Vector2.ZERO
-var _trail_rot: float = 0.0
-var _trail_edge: int = -1
-var _pending_trail_id: String = ""
-var _pending_trail_center: Vector2 = Vector2.ZERO
-var _pending_trail_rot: float = 0.0
-var _pending_trail_edge: int = -1
-var _has_pending_trail: bool = false
-
 var _walking: bool = false
 var _walk_pts: PackedVector2Array = PackedVector2Array()
 var _walk_cum: PackedFloat32Array = PackedFloat32Array()
@@ -73,15 +60,6 @@ func setup(level: LevelModel) -> void:
 	_pending_orientation = 0.0
 	_has_pending_orientation = false
 	arrival_edge = -1
-	_trail_id = ""
-	_trail_center = Vector2.ZERO
-	_trail_rot = 0.0
-	_trail_edge = -1
-	_pending_trail_id = ""
-	_pending_trail_center = Vector2.ZERO
-	_pending_trail_rot = 0.0
-	_pending_trail_edge = -1
-	_has_pending_trail = false
 	_walking = false
 	hover_edge = -1
 	hover_cell = ""
@@ -99,17 +77,6 @@ func set_current(cid: String, instant: bool = true) -> void:
 		_has_pending_orientation = false
 	else:
 		layout_rotation = 0.0
-	if _has_pending_trail:
-		_trail_id = _pending_trail_id
-		_trail_center = _pending_trail_center
-		_trail_rot = _pending_trail_rot
-		_trail_edge = _pending_trail_edge
-		_has_pending_trail = false
-	else:
-		_trail_id = ""
-		_trail_center = Vector2.ZERO
-		_trail_rot = 0.0
-		_trail_edge = -1
 	if instant:
 		_walking = false
 	hover_edge = -1
@@ -160,29 +127,9 @@ func _build_layout() -> void:
 		cur_tile.verts.append((v - cur.center).rotated(layout_rotation))
 	_tiles.append(cur_tile)
 
-	# Keep the cell we just left attached across the edge we came through. Its
-	# transform is the exact reverse of the transform it had in the old scene,
-	# so the two cells do not move relative to each other during the transition.
-	var trail_idx := -1
-	if _trail_id != "" and model.cells.has(_trail_id) and _trail_edge >= 0 and _trail_edge < cur.sides:
-		var tcell: CellData = model.cells[_trail_id]
-		var tverts := PackedVector2Array()
-		for v in tcell.vertices:
-			tverts.append((v - tcell.center).rotated(_trail_rot) + _trail_center)
-		_tiles.append({
-			"cid": _trail_id,
-			"role": "trail",
-			"source_edge": -1,
-			"attach_edge": _trail_edge,
-			"attach_rot": _trail_rot,
-			"verts": tverts,
-			"center": _trail_center,
-			"cell": tcell,
-			"hidden": false,
-			"is_trail": true,
-		})
-		trail_idx = _tiles.size() - 1
-
+	# Every logical neighbour is shown on its own edge. The scene never hides a
+	# neighbour behind the cell we came from, so edge chips always point at the
+	# cell that is actually drawn across them.
 	for i in range(cur.sides):
 		var nid := model.neighbor(current_id, i)
 		if nid == "" or not model.cells.has(nid):
@@ -205,49 +152,29 @@ func _build_layout() -> void:
 				best_j = j
 				best_rot = rot
 				best_trans = trans
-		var is_entry := i == _trail_edge and trail_idx >= 0
-		var view_idx := -1
-		var walk_idx := -1
-		if is_entry and nid == _trail_id:
-			# The cell behind us is also this edge's logical neighbour, so one
-			# tile serves both the visual trail and the walk target.
-			var tt: Dictionary = _tiles[trail_idx]
-			tt["attach_rot"] = _trail_rot
-			tt["attach_edge"] = _trail_edge
-			view_idx = trail_idx
-			walk_idx = trail_idx
-		else:
-			var verts := PackedVector2Array()
-			for v in n.vertices:
-				verts.append((v - n.center).rotated(best_rot) + best_trans)
-			_tiles.append({
-				"cid": nid,
-				"role": "neighbor",
-				"source_edge": i,
-				"attach_edge": best_j,
-				"attach_rot": best_rot,
-				"verts": verts,
-				"center": best_trans,
-				"cell": n,
-				"hidden": is_entry,
-			})
-			var idx := _tiles.size() - 1
-			if is_entry:
-				# The physical slot shows the trail cell, but the exit still
-				# leads to this logical neighbour.
-				view_idx = trail_idx
-				walk_idx = idx
-			else:
-				view_idx = idx
-				walk_idx = idx
+		var verts := PackedVector2Array()
+		for v in n.vertices:
+			verts.append((v - n.center).rotated(best_rot) + best_trans)
+		_tiles.append({
+			"cid": nid,
+			"role": "neighbor",
+			"source_edge": i,
+			"attach_edge": best_j,
+			"attach_rot": best_rot,
+			"verts": verts,
+			"center": best_trans,
+			"cell": n,
+			"hidden": false,
+		})
+		var idx := _tiles.size() - 1
 		_edge_slots.append({
 			"i": i,
 			"key": LevelModel.edge_key(current_id, i),
 			"a": p0,
 			"b": p1,
 			"mid": (p0 + p1) * 0.5,
-			"view_index": view_idx,
-			"walk_index": walk_idx,
+			"view_index": idx,
+			"walk_index": idx,
 		})
 
 
@@ -301,7 +228,6 @@ func start_walk_edge(edge: int, dur: float = 0.3) -> void:
 	_walking = false
 	arrival_edge = -1
 	_has_pending_orientation = false
-	_has_pending_trail = false
 	var slot_found = null
 	for slot in _edge_slots:
 		if int(slot.i) == edge:
@@ -316,11 +242,6 @@ func start_walk_edge(edge: int, dur: float = 0.3) -> void:
 	_pending_orientation = float(target.get("attach_rot", 0.0))
 	_has_pending_orientation = true
 	arrival_edge = int(target.get("attach_edge", -1))
-	_pending_trail_id = current_id
-	_pending_trail_center = -target.center
-	_pending_trail_rot = layout_rotation
-	_pending_trail_edge = int(target.get("attach_edge", -1))
-	_has_pending_trail = true
 	_walk_pts = PackedVector2Array([Vector2.ZERO, slot_found.mid, target.center])
 	_walk_cum = PackedFloat32Array([0.0])
 	_walk_total = 0.0

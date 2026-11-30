@@ -380,6 +380,45 @@ func _link_component(start_id: String, exclude_id: String) -> Array[String]:
 	return out
 
 
+func _cells_share_edge(a: Dictionary, b: Dictionary) -> bool:
+	var pa := _cell_verts(a)
+	var pb := _cell_verts(b)
+	for i in range(pa.size()):
+		var a0 := pa[i]
+		var a1 := pa[(i + 1) % pa.size()]
+		for j in range(pb.size()):
+			var b0 := pb[j]
+			var b1 := pb[(j + 1) % pb.size()]
+			if (a0.distance_to(b0) < 1.5 and a1.distance_to(b1) < 1.5) or (a0.distance_to(b1) < 1.5 and a1.distance_to(b0) < 1.5):
+				return true
+	return false
+
+
+func _cell_cluster(start_id: String) -> Array[String]:
+	var group: Dictionary = {}
+	var queue: Array[String] = []
+	for id in _link_component(start_id, ""):
+		if not group.has(id):
+			group[id] = true
+			queue.append(id)
+	while not queue.is_empty():
+		var cid: String = queue.pop_back()
+		var c := _cell_by_id(cid)
+		if c.is_empty():
+			continue
+		for o in map_cells:
+			var oid := str(o.get("id", ""))
+			if oid == cid or group.has(oid):
+				continue
+			if _cells_share_edge(c, o):
+				group[oid] = true
+				queue.append(oid)
+	var out: Array[String] = []
+	for id in group.keys():
+		out.append(str(id))
+	return out
+
+
 func _link_is_glued(key: String) -> bool:
 	var parts := LevelModel.split_edge_key(key)
 	var src := _cell_by_id(str(parts[0]))
@@ -784,10 +823,7 @@ func _link_at_screen(screen: Vector2) -> String:
 			continue
 		var sm := _edge_mid_view(src, int(parts[1]))
 		var tm := _edge_mid_view(tc, target_edge)
-		var q := Geometry2D.get_closest_point_to_segment(screen, sm, tm)
-		var d := screen.distance_to(q)
-		d = minf(d, screen.distance_to(sm))
-		d = minf(d, screen.distance_to(tm))
+		var d := minf(screen.distance_to(sm), screen.distance_to(tm))
 		if d < best:
 			best = d
 			best_key = str(key)
@@ -924,7 +960,7 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if cell_drag_mode != "":
-			if cell_drag_mode == "all":
+			if cell_drag_mode == "group":
 				var delta := _map_point(event.position) - _map_point(cell_drag_start)
 				for id in cell_drag_origins.keys():
 					var oc: Vector2 = cell_drag_origins[id]
@@ -1008,15 +1044,16 @@ func _gui_input(event: InputEvent) -> void:
 					cell_drag_angle = (mb.position - _view_center(hc)).angle()
 				else:
 					var cid := _cell_at_screen(mb.position)
-					if Input.is_key_pressed(KEY_SHIFT):
-						if cid != "":
-							selected_cell_id = cid
-						cell_drag_mode = "all"
+					if Input.is_key_pressed(KEY_SHIFT) and cid != "":
+						selected_cell_id = cid
+						cell_drag_mode = "group"
 						cell_drag_id = ""
 						cell_drag_start = mb.position
 						cell_drag_origins.clear()
-						for c in map_cells:
-							cell_drag_origins[str(c.get("id", ""))] = _cell_center(c)
+						for gid in _cell_cluster(cid):
+							var gc := _cell_by_id(gid)
+							if not gc.is_empty():
+								cell_drag_origins[gid] = _cell_center(gc)
 					elif cid == "":
 						selected_cell_id = ""
 						cell_drag_mode = ""
@@ -1340,8 +1377,19 @@ func _draw_last_edge() -> void:
 				continue
 			var a2 := pts2[last_to_edge]
 			var b2 := pts2[(last_to_edge + 1) % pts2.size()]
-			draw_line(a2, b2, Color(col, 0.25), 8.0, true)
-			Art.dashed_line(self, a2, b2, Color(col, 0.6), 1.8, 5.0, 4.0, time * 7.0)
+			var mid2 := (a2 + b2) * 0.5
+			draw_line(a2, b2, Color(col, 0.12 + 0.10 * pulse), 14.0 + 5.0 * pulse, true)
+			draw_line(a2, b2, Color(col, 0.92), 3.0, true)
+			var center2 := _view_center(c)
+			var outward2 := (mid2 - center2).normalized()
+			if outward2.length_squared() < 0.01:
+				outward2 = Vector2.DOWN
+			var tip2 := mid2 - outward2 * 10.0
+			var side2 := Vector2(-outward2.y, outward2.x) * 5.5
+			draw_colored_polygon(PackedVector2Array([tip2 - outward2 * 6.0, tip2 + side2, tip2 - side2]), Color(col, 0.95))
+			var lp2 := mid2 - outward2 * 22.0
+			Art.round_rect(self, Rect2(lp2 - Vector2(22, 9), Vector2(44, 18)), Color(PAPER, 0.94), Color(col, 0.7), 5, 1)
+			Art.text_center(self, GameData.body(), "入口", lp2, 10, Color(col, 0.98))
 
 
 func _draw_cell_edit_overlay() -> void:
@@ -1400,8 +1448,9 @@ func _draw_marks() -> void:
 				if not tc.is_empty():
 					var tpts := _view_verts(tc)
 					if target_edge >= 0 and target_edge < tpts.size():
-						# Both edges are the same edge: highlight both and join
-						# their midpoints so the target is unambiguous.
+						# Both edges are the same edge: highlight both edges and
+						# put a matching dot on each edge midpoint. No line is
+						# drawn between the midpoints.
 						var ta := tpts[target_edge]
 						var tb := tpts[(target_edge + 1) % tpts.size()]
 						var tm := (ta + tb) * 0.5
@@ -1409,8 +1458,6 @@ func _draw_marks() -> void:
 						var link_col: Color = GOLD if hl else LINK
 						draw_line(a, b, Color(link_col, 0.62 if hl else 0.52), 4.2 if hl else 3.6, true)
 						draw_line(ta, tb, Color(link_col, 0.62 if hl else 0.52), 4.2 if hl else 3.6, true)
-						if mid.distance_to(tm) > 2.0:
-							Art.dashed_line(self, mid, tm, Color(link_col, 0.9 if hl else 0.62), 2.2 if hl else 1.5, 5.0, 4.0, 0.0)
 						_draw_link_dot(mid, hl)
 						_draw_link_dot(tm, hl)
 					else:
@@ -1596,7 +1643,7 @@ func _draw_footer() -> void:
 		idx += 1
 	var hint := "画格：点边贴邻 / 空白拖出　·　连接：点两边自动粘合，右键断开　·　移动：拖格子，拖圆点旋转"
 	draw_string(GameData.body(), Vector2(716, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
-	draw_string(GameData.body(), Vector2(716, 810), "点格内＝本格；R 标记；中键/右键拖空白＝平移；移动工具拖空白也平移，Shift 拖整图，滚轮缩放。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
+	draw_string(GameData.body(), Vector2(716, 810), "点格内＝本格；R 标记；中键/右键拖空白＝平移；移动工具拖空白也平移，Shift 拖粘连块，滚轮缩放。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
 
 
