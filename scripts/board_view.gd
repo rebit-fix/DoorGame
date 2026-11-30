@@ -26,6 +26,8 @@ var player_scale: float = 1.0
 var layout_rotation: float = 0.0
 var _pending_orientation: float = 0.0
 var _has_pending_orientation: bool = false
+## Edge index on the destination cell that was shared with the cell we left.
+var arrival_edge: int = -1
 
 ## The cell we just came from. It stays attached across the edge we entered, so
 ## the previous and current cell keep exactly the same relative placement while
@@ -70,6 +72,7 @@ func setup(level: LevelModel) -> void:
 	layout_rotation = 0.0
 	_pending_orientation = 0.0
 	_has_pending_orientation = false
+	arrival_edge = -1
 	_trail_id = ""
 	_trail_center = Vector2.ZERO
 	_trail_rot = 0.0
@@ -296,6 +299,7 @@ func pick_edge(p: Vector2) -> int:
 
 func start_walk_edge(edge: int, dur: float = 0.3) -> void:
 	_walking = false
+	arrival_edge = -1
 	_has_pending_orientation = false
 	_has_pending_trail = false
 	var slot_found = null
@@ -311,6 +315,7 @@ func start_walk_edge(edge: int, dur: float = 0.3) -> void:
 	var target: Dictionary = _tiles[target_idx]
 	_pending_orientation = float(target.get("attach_rot", 0.0))
 	_has_pending_orientation = true
+	arrival_edge = int(target.get("attach_edge", -1))
 	_pending_trail_id = current_id
 	_pending_trail_center = -target.center
 	_pending_trail_rot = layout_rotation

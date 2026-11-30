@@ -10,6 +10,7 @@ const INK := Color("#25313a")
 const LINK := Color("#3b5b63")
 const AMBER := Color("#a8742d")
 const GOLD := Color("#9a712f")
+const TRAIL := Color("#1f9d8f")
 
 var model: LevelModel
 var current_id: String = ""
@@ -33,6 +34,12 @@ var pan_last: Vector2 = Vector2.ZERO
 ## map's edge frame and are highlighted. The whole drawing rotates rigidly.
 var map_cells: Array = []
 var marks: Dictionary = {}
+## The edge used by the most recent move. Drawn only if the previous game cell
+## has at least one hand-drawn representation in the map.
+var last_from_cell: String = ""
+var last_from_edge: int = -1
+var last_to_cell: String = ""
+var last_to_edge: int = -1
 
 var brush: String = "cell"
 var cell_sides: int = 6
@@ -89,7 +96,23 @@ func _ready() -> void:
 
 func setup(level: LevelModel) -> void:
 	model = level
+	clear_last_edge()
 	queue_redraw()
+
+
+func set_last_edge(from_cell: String, from_edge: int, to_cell: String, to_edge: int) -> void:
+	last_from_cell = from_cell
+	last_from_edge = from_edge
+	last_to_cell = to_cell
+	last_to_edge = to_edge
+	queue_redraw()
+
+
+func clear_last_edge() -> void:
+	last_from_cell = ""
+	last_from_edge = -1
+	last_to_cell = ""
+	last_to_edge = -1
 
 
 func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: Dictionary, scene_rot: float = 0.0, align: bool = true) -> void:
@@ -1028,6 +1051,7 @@ func _draw() -> void:
 	_draw_header()
 	_draw_paper_grid()
 	_draw_cells()
+	_draw_last_edge()
 	_draw_marks()
 	_draw_target_picker()
 	_draw_drag_preview()
@@ -1130,6 +1154,56 @@ func _draw_link_dot(p: Vector2, highlight: bool = false) -> void:
 	draw_circle(p, 5.2, Color(PAPER, 0.94), true)
 	draw_arc(p, 5.2, 0, TAU, 20, Color(col, 0.95), 1.8, true)
 	draw_circle(p, 1.8, Color(col, 0.95), true)
+
+
+func _has_last_previous_drawn() -> bool:
+	if last_from_cell == "" or last_from_edge < 0:
+		return false
+	for c in map_cells:
+		if str(c.get("game_cell", "")) != last_from_cell:
+			continue
+		if last_from_edge < int(c.get("sides", 0)):
+			return true
+	return false
+
+
+func _draw_last_edge() -> void:
+	if not _has_last_previous_drawn():
+		return
+	var pulse := 0.62 + 0.38 * (0.5 + 0.5 * sin(time * 3.0))
+	var col := TRAIL
+	for c in map_cells:
+		if str(c.get("game_cell", "")) != last_from_cell:
+			continue
+		var pts := _view_verts(c)
+		if last_from_edge >= pts.size():
+			continue
+		var a := pts[last_from_edge]
+		var b := pts[(last_from_edge + 1) % pts.size()]
+		var mid := (a + b) * 0.5
+		draw_line(a, b, Color(col, 0.12 + 0.10 * pulse), 14.0 + 5.0 * pulse, true)
+		draw_line(a, b, Color(col, 0.92), 3.0, true)
+		var center := _view_center(c)
+		var outward := (mid - center).normalized()
+		if outward.length_squared() < 0.01:
+			outward = Vector2.DOWN
+		var tip := mid + outward * 10.0
+		var side := Vector2(-outward.y, outward.x) * 5.5
+		draw_colored_polygon(PackedVector2Array([tip + outward * 6.0, tip + side, tip - side]), Color(col, 0.95))
+		var lp := mid + outward * 22.0
+		Art.round_rect(self, Rect2(lp - Vector2(22, 9), Vector2(44, 18)), Color(PAPER, 0.94), Color(col, 0.7), 5, 1)
+		Art.text_center(self, GameData.body(), "刚刚", lp, 10, Color(col, 0.98))
+	if last_to_cell != "" and last_to_edge >= 0:
+		for c in map_cells:
+			if str(c.get("game_cell", "")) != last_to_cell:
+				continue
+			var pts2 := _view_verts(c)
+			if last_to_edge >= pts2.size():
+				continue
+			var a2 := pts2[last_to_edge]
+			var b2 := pts2[(last_to_edge + 1) % pts2.size()]
+			draw_line(a2, b2, Color(col, 0.25), 8.0, true)
+			Art.dashed_line(self, a2, b2, Color(col, 0.6), 1.8, 5.0, 4.0, time * 7.0)
 
 
 func _draw_marks() -> void:
@@ -1381,6 +1455,9 @@ func _draw_legend() -> void:
 	draw_circle(base + Vector2(281, -8), 5.5, Color(PAPER, 0.9), true)
 	Art.text_center(self, GameData.body(), "?", base + Vector2(281, -8), 9, Color(AMBER, 0.95))
 	draw_string(GameData.body(), base + Vector2(302, 5), "待确认", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(AMBER, 0.85))
+	draw_line(base + Vector2(352, -3), base + Vector2(374, -3), Color(TRAIL, 0.85), 2.6, true)
+	draw_circle(base + Vector2(363, -3), 3.0, Color(TRAIL, 0.95), true)
+	draw_string(GameData.body(), base + Vector2(382, 5), "刚刚通过", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(TRAIL, 0.85))
 
 
 func _draw_status() -> void:

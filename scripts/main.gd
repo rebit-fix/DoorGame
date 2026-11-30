@@ -482,8 +482,10 @@ func _try_move(edge: int) -> void:
 	busy = true
 	board.clear_hover()
 	var dest_cell: CellData = model.cells[dest]
+	var from_id := current_id
 	var dur := 0.30
 	board.start_walk_edge(edge, dur)
+	var entry_edge := board.arrival_edge
 	sfx.play("step", -5)
 	await get_tree().create_timer(dur + 0.03).timeout
 	current_id = dest
@@ -491,6 +493,7 @@ func _try_move(edge: int) -> void:
 	board.visited = visited
 	board.set_current(dest, true)
 	map.set_state(current_id, visited, map_cells, marks, board.layout_rotation)
+	map.set_last_edge(from_id, edge, dest, entry_edge)
 	_update_cell_hud(dest_cell)
 	save_game()
 	busy = false
