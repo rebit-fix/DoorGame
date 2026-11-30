@@ -20,9 +20,10 @@ var visited: Dictionary = {}
 var scene_rotation: float = 0.0
 var map_rotation: float = 0.0
 var _map_pivot: Vector2 = Vector2(800, 450)
-## Screen-space pan of the whole drawing. It is reset when the player moves to
-## another game cell, so the current cell sits at the paper centre by default.
+## Screen-space pan/zoom of the whole drawing. Pan resets when the player moves
+## to another game cell; zoom is kept during a run.
 var view_pan: Vector2 = Vector2.ZERO
+var view_zoom: float = 1.0
 var panning: bool = false
 var pan_button: int = 0
 var pan_last: Vector2 = Vector2.ZERO
@@ -34,6 +35,7 @@ var cell_drag_start: Vector2 = Vector2.ZERO
 var cell_drag_center: Vector2 = Vector2.ZERO
 var cell_drag_rot: float = 0.0
 var cell_drag_angle: float = 0.0
+var cell_drag_origins: Dictionary = {}
 ## Player-drawn map cells. Plain dictionaries so they round-trip through JSON:
 ## { "id": "m1", "center": [x, y], "radius": 52.0, "rotation": 0.0,
 ##   "sides": 6, "game_cell": "w1" }
@@ -105,6 +107,13 @@ func _ready() -> void:
 
 func setup(level: LevelModel) -> void:
 	model = level
+	view_pan = Vector2.ZERO
+	view_zoom = 1.0
+	panning = false
+	pan_button = 0
+	cell_drag_mode = ""
+	selected_cell_id = ""
+	cell_drag_origins.clear()
 	clear_last_edge()
 	queue_redraw()
 
@@ -195,6 +204,7 @@ func open() -> void:
 	pan_button = 0
 	cell_drag_mode = ""
 	selected_cell_id = ""
+	cell_drag_origins.clear()
 	_status_text = ""
 	_status_timer = 0.0
 	queue_redraw()
@@ -213,6 +223,7 @@ func close() -> void:
 	pan_button = 0
 	cell_drag_mode = ""
 	selected_cell_id = ""
+	cell_drag_origins.clear()
 
 
 func is_choosing_target() -> bool:
@@ -237,6 +248,7 @@ func cycle_brush() -> void:
 			brush = "cell"
 	drag_active = false
 	cell_drag_mode = ""
+	cell_drag_origins.clear()
 	if brush != "move":
 		selected_cell_id = ""
 	pending_link_key = ""
@@ -261,6 +273,7 @@ func select_brush(b: String) -> void:
 	target_hover_cell = ""
 	target_hover_edge = -1
 	cell_drag_mode = ""
+	cell_drag_origins.clear()
 	if b != "move":
 		selected_cell_id = ""
 	brush_changed.emit(brush)
@@ -322,17 +335,22 @@ func _set_target(cell_id: String, edge: int = -1) -> void:
 	var sides := int(tc.get("sides", 0))
 	if edge < 0 or edge >= sides:
 		edge = -1
-	var mark := _mark(pending_link_key)
+	var source_key := pending_link_key
+	var mark := _mark(source_key)
 	mark["target"] = cell_id
 	mark["target_edge"] = edge
 	if edge >= 0:
-		_set_status("同一条边：边 %d ↔ 另一格的边 %d" % [int(LevelModel.split_edge_key(pending_link_key)[1]) + 1, edge + 1])
+		_set_status("同一条边：边 %d ↔ 另一格的边 %d" % [int(LevelModel.split_edge_key(source_key)[1]) + 1, edge + 1])
 	else:
 		_set_status("已连接到另一个手绘格")
 	pending_link_key = ""
 	target_hover_cell = ""
 	target_hover_edge = -1
-	_changed("link")
+	if edge >= 0:
+		if not _glue_link(source_key):
+			_changed("link")
+	else:
+		_changed("link")
 	queue_redraw()
 
 
@@ -578,8 +596,8 @@ func _cell_edges(c: Dictionary) -> Array:
 func _view_point(p: Vector2) -> Vector2:
 	var origin := paper_rect.get_center() + view_pan
 	if absf(map_rotation) < 0.000001:
-		return origin + (p - _map_pivot)
-	return origin + (p - _map_pivot).rotated(map_rotation)
+		return origin + (p - _map_pivot) * view_zoom
+	return origin + (p - _map_pivot).rotated(map_rotation) * view_zoom
 
 
 func _view_center(c: Dictionary) -> Vector2:
@@ -601,8 +619,8 @@ func _view_verts(c: Dictionary) -> PackedVector2Array:
 func _map_point(screen: Vector2) -> Vector2:
 	var origin := paper_rect.get_center() + view_pan
 	if absf(map_rotation) < 0.000001:
-		return _map_pivot + (screen - origin)
-	return _map_pivot + (screen - origin).rotated(-map_rotation)
+		return _map_pivot + (screen - origin) / view_zoom
+	return _map_pivot + ((screen - origin) / view_zoom).rotated(-map_rotation)
 
 
 func _clean_cells() -> void:
@@ -777,7 +795,7 @@ func _link_at_screen(screen: Vector2) -> String:
 
 
 func _cell_handle_pos(c: Dictionary) -> Vector2:
-	var r := float(c.get("radius", 52.0))
+	var r := float(c.get("radius", 52.0)) * view_zoom
 	var off := Vector2(0, -r - 26.0).rotated(float(c.get("rotation", 0.0)) + map_rotation)
 	return _view_center(c) + off
 
@@ -906,17 +924,27 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		if cell_drag_mode != "":
-			var dc := _cell_by_id(cell_drag_id)
-			if dc.is_empty():
-				cell_drag_mode = ""
-			elif cell_drag_mode == "move":
+			if cell_drag_mode == "all":
 				var delta := _map_point(event.position) - _map_point(cell_drag_start)
-				var nc := cell_drag_center + delta
-				dc["center"] = [nc.x, nc.y]
+				for id in cell_drag_origins.keys():
+					var oc: Vector2 = cell_drag_origins[id]
+					var ac := _cell_by_id(str(id))
+					if ac.is_empty():
+						continue
+					var nc := oc + delta
+					ac["center"] = [nc.x, nc.y]
 			else:
-				var ang: float = (event.position - _view_center(dc)).angle()
-				var delta_r := wrapf(ang - cell_drag_angle, -PI, PI)
-				dc["rotation"] = wrapf(cell_drag_rot + delta_r, -PI, PI)
+				var dc := _cell_by_id(cell_drag_id)
+				if dc.is_empty():
+					cell_drag_mode = ""
+				elif cell_drag_mode == "move":
+					var delta := _map_point(event.position) - _map_point(cell_drag_start)
+					var nc := cell_drag_center + delta
+					dc["center"] = [nc.x, nc.y]
+				else:
+					var ang: float = (event.position - _view_center(dc)).angle()
+					var delta_r := wrapf(ang - cell_drag_angle, -PI, PI)
+					dc["rotation"] = wrapf(cell_drag_rot + delta_r, -PI, PI)
 			queue_redraw()
 			accept_event()
 			return
@@ -953,22 +981,15 @@ func _gui_input(event: InputEvent) -> void:
 				pan_last = mb.position
 				accept_event()
 			return
-		if mb.pressed and brush == "move" and paper_rect.has_point(mb.position) and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
-			var cid := _cell_at_screen(mb.position)
-			if cid == "":
-				cid = _cell_handle_at(mb.position)
-			if cid == "":
-				cid = selected_cell_id
-			if cid != "":
-				var wc := _cell_by_id(cid)
-				var step := PI / 12.0
-				if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-					step = -step
-				wc["rotation"] = wrapf(float(wc.get("rotation", 0.0)) + step, -PI, PI)
-				selected_cell_id = cid
-				_changed("edit", false)
-				accept_event()
-				return
+		if mb.pressed and paper_rect.has_point(mb.position) and (mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			var before := _map_point(mb.position)
+			var factor := 1.12 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.12
+			view_zoom = clampf(view_zoom * factor, 0.4, 2.5)
+			var origin := paper_rect.get_center()
+			view_pan = mb.position - origin - ((before - _map_pivot).rotated(map_rotation) * view_zoom)
+			queue_redraw()
+			accept_event()
+			return
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			# tool pills are always active
 			for b in _brush_rects.keys():
@@ -987,9 +1008,21 @@ func _gui_input(event: InputEvent) -> void:
 					cell_drag_angle = (mb.position - _view_center(hc)).angle()
 				else:
 					var cid := _cell_at_screen(mb.position)
-					if cid == "":
+					if Input.is_key_pressed(KEY_SHIFT):
+						if cid != "":
+							selected_cell_id = cid
+						cell_drag_mode = "all"
+						cell_drag_id = ""
+						cell_drag_start = mb.position
+						cell_drag_origins.clear()
+						for c in map_cells:
+							cell_drag_origins[str(c.get("id", ""))] = _cell_center(c)
+					elif cid == "":
 						selected_cell_id = ""
 						cell_drag_mode = ""
+						panning = true
+						pan_button = MOUSE_BUTTON_LEFT
+						pan_last = mb.position
 					else:
 						selected_cell_id = cid
 						cell_drag_mode = "move"
@@ -1100,6 +1133,7 @@ func _gui_input(event: InputEvent) -> void:
 			if cell_drag_mode != "":
 				cell_drag_mode = ""
 				cell_drag_id = ""
+				cell_drag_origins.clear()
 				_changed("edit", false)
 				accept_event()
 				return
@@ -1108,13 +1142,14 @@ func _gui_input(event: InputEvent) -> void:
 				var radius := 52.0
 				if dist >= 6.0:
 					radius = clampf(dist, 22.0, 120.0)
+				var radius_raw := radius / maxf(view_zoom, 0.01)
 				var will_be_current := current_id != "" and _cell_for_game(current_id).is_empty()
 				var center := _map_point(drag_start)
 				var rot := _current_frame_rotation()
 				if will_be_current and model != null and current_id != "" and model.cells.has(current_id):
 					var base := {
 						"center": [0.0, 0.0],
-						"radius": radius,
+						"radius": radius_raw,
 						"rotation": 0.0,
 						"sides": cell_sides,
 					}
@@ -1122,7 +1157,7 @@ func _gui_input(event: InputEvent) -> void:
 					if bpts.size() >= 2:
 						var game: CellData = model.cells[current_id]
 						rot = wrapf(game.edge_angle(0) + scene_rotation - (bpts[1] - bpts[0]).angle() - map_rotation, -PI, PI)
-				_add_cell(center, radius, cell_sides, rot, true)
+				_add_cell(center, radius_raw, cell_sides, rot, true)
 				drag_active = false
 				_set_status("画下一格：%s · %d 条边" % ["正方形" if cell_sides == 4 else "六边形", cell_sides])
 				accept_event()
@@ -1326,7 +1361,7 @@ func _draw_cell_edit_overlay() -> void:
 	for i in range(pts.size()):
 		Art.dashed_line(self, pts[i], pts[(i + 1) % pts.size()], Color(TRAIL, 0.55), 1.4, 5.0, 4.0, time * 7.0)
 	var center := _view_center(c)
-	var r := float(c.get("radius", 52.0))
+	var r := float(c.get("radius", 52.0)) * view_zoom
 	var dir := Vector2(0, -1).rotated(float(c.get("rotation", 0.0)) + map_rotation)
 	var hp := center + dir * (r + 26.0)
 	draw_line(center + dir * (r + 2.0), hp - dir * 9.0, Color(TRAIL, 0.55), 1.2, true)
@@ -1559,9 +1594,9 @@ func _draw_footer() -> void:
 		draw_string(GameData.body(), r.position + Vector2(36, 25), labels[b], HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(col, 0.88))
 		draw_string(GameData.mono(), r.position + Vector2(r.size.x - 16, 25), keys[idx], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(INK, 0.45))
 		idx += 1
-	var hint := "画格：点边贴邻 / 空白拖出　·　连接：点两边缝合，点连线粘合/断开　·　移动：拖格子，拖上方圆点旋转"
+	var hint := "画格：点边贴邻 / 空白拖出　·　连接：点两边自动粘合，右键断开　·　移动：拖格子，拖圆点旋转"
 	draw_string(GameData.body(), Vector2(716, 782), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.6))
-	draw_string(GameData.body(), Vector2(716, 810), "点格内＝本格；R 标记；中键/右键拖空白＝平移；滚轮转选中格；擦除点标记边/格内删。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
+	draw_string(GameData.body(), Vector2(716, 810), "点格内＝本格；R 标记；中键/右键拖空白＝平移；移动工具拖空白也平移，Shift 拖整图，滚轮缩放。", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.48))
 	Art.compass(self, Vector2(1484, 794), 20, Color(INK, 0.35))
 
 
