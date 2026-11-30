@@ -154,6 +154,7 @@ func set_state(cid: String, visited_cells: Dictionary, cells: Array, mark_map: D
 	if align:
 		view_pan = Vector2.ZERO
 		_refresh_view_rotation()
+	_sync_all_representations()
 	queue_redraw()
 
 
@@ -188,6 +189,43 @@ func _refresh_global_alignment() -> void:
 	var target_edge := game.edge_angle(0) + scene_rotation
 	_map_pivot = _cell_center(ref)
 	map_rotation = wrapf(target_edge - drawn_edge, -PI, PI)
+
+
+## All drawn cells that mean the same game cell are clones of one another:
+## they must have exactly the same rotation (priority) and the same radius.
+func _sync_representations(game_cell_id: String, ref_id: String = "") -> void:
+	if game_cell_id == "":
+		return
+	var reps: Array = []
+	for c in map_cells:
+		if str(c.get("game_cell", "")) == game_cell_id:
+			reps.append(c)
+	if reps.size() < 2:
+		return
+	var ref: Dictionary = {}
+	if ref_id != "":
+		ref = _cell_by_id(ref_id)
+	if ref.is_empty() or str(ref.get("game_cell", "")) != game_cell_id:
+		ref = reps[0]
+	var r_radius := float(ref.get("radius", 52.0))
+	var r_rot := float(ref.get("rotation", 0.0))
+	var ref_id_str := str(ref.get("id", ""))
+	for c in reps:
+		if str(c.get("id", "")) == ref_id_str:
+			continue
+		c["rotation"] = r_rot
+		c["radius"] = r_radius
+	queue_redraw()
+
+
+func _sync_all_representations() -> void:
+	var seen: Dictionary = {}
+	for c in map_cells:
+		var gid := str(c.get("game_cell", ""))
+		if gid == "" or seen.has(gid):
+			continue
+		seen[gid] = true
+		_sync_representations(gid)
 
 
 func open() -> void:
@@ -498,7 +536,11 @@ func _glue_link(key: String) -> bool:
 		c["center"] = [nc.x, nc.y]
 		c["radius"] = float(c.get("radius", 52.0)) * s
 		c["rotation"] = wrapf(float(c.get("rotation", 0.0)) + rot, -PI, PI)
-	_set_status("已粘合两条边")
+	_sync_all_representations()
+	if _link_is_glued(key):
+		_set_status("已粘合两条边")
+	else:
+		_set_status("已连接；同格代表格同步后未完全重合")
 	hover_link_key = ""
 	_changed("glue")
 	return true
@@ -740,6 +782,7 @@ func _set_current_cell(cid: String, toggle: bool) -> void:
 	else:
 		c["game_cell"] = current_id
 		_set_status("已将这一格标为当前格（同一个游戏格可标多个）")
+	_sync_representations(current_id)
 	if hover_screen != Vector2.ZERO:
 		_update_hover(hover_screen)
 	_changed("cell", false)
@@ -996,6 +1039,8 @@ func _gui_input(event: InputEvent) -> void:
 					var ang: float = (event.position - _view_center(dc)).angle()
 					var delta_r := wrapf(ang - cell_drag_angle, -PI, PI)
 					dc["rotation"] = wrapf(cell_drag_rot + delta_r, -PI, PI)
+					if str(dc.get("game_cell", "")) != "":
+						_sync_representations(str(dc.get("game_cell", "")), cell_drag_id)
 			queue_redraw()
 			accept_event()
 			return
