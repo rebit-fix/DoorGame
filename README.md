@@ -170,10 +170,65 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 }
 ```
 
-- `neighbors[i]`：第 i 条边的邻格 id，**不允许为 null**，也不指向自己。
-- 每条半边独立记录去向；同一个几何边的两侧不要求互为邻居。
-- `vertices`：顺时针顶点，用于渲染、点选和地图；运行时还会从顶点推导固定的几何邻接，用于区域颜色和岛屿分组。
+- `neighbors[i]`：第 i 条通道的邻格 id。`""` 或 `null` 表示该边没有通道；不允许指向自己。
+- 通道编号固定为 `0 .. sides-1`，每条通道独立记录；允许同一个格通过两条不同边通向同一个格，也允许单向通道。
+- `center` 和 `vertices` 可以省略。省略时运行时按 `sides` 自动生成正多边形并排布；写出来则保留原来固定的位置和形状。
+- `region`：区域 id，决定底色和区域带；可选值来自 `data/shared.json`。
+- `surface`：地表样式，可选 `moss` / `tide` / `ash` 或自定义字符串；省略时使用区域定义里的 `texture`。
+- `art`：可选的格子美术素材，字符串路径或对象；会替换默认地表贴图，并裁剪到格子多边形内。
 - `landmarks`：`nav_*` 为区域中心导航物；`str_*` 为贴边结构物，`edge` 指定贴靠边。
+
+#### 无坐标配置（只保留格名称和通道）
+
+```json
+{
+  "version": 3,
+  "id": "level_3",
+  "title": "第三幕 · 你的标题",
+  "subtitle": "只写格子与通道",
+  "start": "A",
+  "a": "A",
+  "b": "D",
+  "cells": [
+    {
+      "id": "A",
+      "sides": 6,
+      "neighbors": ["B", "", "C", "", "B", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "B",
+      "sides": 4,
+      "neighbors": ["A", "", "D", ""],
+      "region": "forge",
+      "surface": "ash",
+      "art": "res://assets/cells/b.png"
+    },
+    {
+      "id": "C",
+      "sides": 6,
+      "neighbors": ["", "", "", "", "A", ""],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "D",
+      "sides": 4,
+      "neighbors": ["", "B", "", ""],
+      "region": "forge"
+    }
+  ]
+}
+```
+
+- `channel_base` 可选：默认 `0`；写成 `1` 时，`channels` 对象的键按 1 开始编号。
+- `cells` 也可以是字典：`{"A": ["B", "C"], "B": ["A"]}`，值数组按 0 开始的通道编号写入。
+- 同一个格子可以混用不同边数：每格单独写 `sides`，自动生成对应正多边形；场景会把邻格旋转贴到当前通道所在的边上。
+- 自动布局只用于绘制和编辑器显示，**不会改变通道逻辑**；移动仍然只看 `neighbors`。
+- `art` 是可选美术素材路径，例如 `res://assets/cells/b.png`；也可以只写 `b.png`，会自动到 `assets/cells/` 下查找。对象写法支持 `path`、`opacity`、`scale`、`offset_x`、`offset_y`；素材会按格子包围盒裁切，找不到时自动退回地表样式。
+- 顶层的 `cells` 仍支持旧格式的 `center` / `vertices`；现有两关不需要改。
+- 新文件放进 `data/levels/` 后，可以先用 `--level=你的id` 直接调试；要加入正常关卡顺序，再在 `main.gd` 的 `LEVEL_ORDER`、`game_data.gd` 的 `level_ids()` 和暂停菜单的关卡按钮里登记。
 
 `tools/generate_levels.py` 生成这两份关卡 JSON：先保留所有几何相邻边，再把边界半边接成闭合图，最后复制出第二幕并只改 `w1[1]`。生成脚本会检查强连通、A→B 可达和“只差一条边”。
 
@@ -184,6 +239,7 @@ data/
   shared.json
   levels/level_1.json
   levels/level_2.json
+assets/cells/       # 可选：格子美术素材
 scenes/Main.tscn
 scripts/
   main.gd          # 状态机、移动、存档、调试参数

@@ -40,6 +40,7 @@ var _tiles: Array = []
 var _edge_slots: Array = []
 var _decor: Dictionary = {}
 var _motes: Array = []
+var _art_cache: Dictionary = {}
 
 
 func _ready() -> void:
@@ -50,6 +51,7 @@ func _ready() -> void:
 func setup(level: LevelModel) -> void:
 	model = level
 	_decor.clear()
+	_art_cache.clear()
 	for cid in model.order:
 		_decor[cid] = _build_decor(model.cells[cid])
 	camera_pos = Vector2.ZERO
@@ -405,7 +407,8 @@ func _draw_tile(tile: Dictionary, is_current: bool) -> void:
 			cols.append(Color("#e6ddcb").lerp(Color("#c9bfab"), k))
 		draw_polygon(pts, cols)
 		draw_circle(_to_screen(Vector2.ZERO), 68.0, Color(1.0, 0.92, 0.75, 0.045), true)
-		_draw_cell_texture(cell, 0.12, 34)
+		if not _draw_cell_art(tile, cell, true):
+			_draw_cell_surface(cell, tile, 0.16, 34, false)
 		_draw_region_bands(cell, pts, center_screen, 0.90, 12.0, false)
 		Art.closed_poly(self, pts, Color(0.06, 0.08, 0.09, 0.92), 2.8)
 		Art.closed_poly(self, pts, Color(1.0, 0.95, 0.82, 0.24), 0.9)
@@ -417,27 +420,100 @@ func _draw_tile(tile: Dictionary, is_current: bool) -> void:
 		fill.a = 0.92
 		draw_colored_polygon(pts, fill)
 		draw_colored_polygon(pts, Color(0.03, 0.05, 0.05, 0.16))
+		if not _draw_cell_art(tile, cell, false):
+			_draw_cell_surface(cell, tile, 0.08, 22, true)
 		_draw_region_bands(cell, pts, center_screen, 0.34, 5.5, true)
 		Art.closed_poly(self, pts, Color(0.02, 0.03, 0.04, 0.66), 2.0)
 		Art.closed_poly(self, pts, Color(0.95, 0.88, 0.70, 0.10), 0.8)
 
 
-func _draw_cell_texture(cell: CellData, alpha: float, count: int) -> void:
+func _draw_cell_art(tile: Dictionary, cell: CellData, is_current: bool) -> bool:
+	var tex := _cell_art_texture(cell)
+	if tex == null:
+		return false
+	var pts := _to_screen_pts(tile.verts)
+	if pts.size() < 3:
+		return false
+	var rect := cell.aabb()
+	var size := Vector2(maxf(rect.size.x, 0.001), maxf(rect.size.y, 0.001))
+	var uv_scale := maxf(float(cell.art.get("scale", 1.0)), 0.001)
+	var uv_offset := Vector2(float(cell.art.get("offset_x", 0.0)), float(cell.art.get("offset_y", 0.0)))
+	var uvs := PackedVector2Array()
+	for v in cell.vertices:
+		var uv := (v - rect.position) / size
+		uv = (uv - Vector2(0.5, 0.5)) / uv_scale + Vector2(0.5, 0.5) + uv_offset
+		uvs.append(uv)
+	var opacity := clampf(float(cell.art.get("opacity", 1.0)), 0.0, 1.0)
+	var tint := Color(1.0, 1.0, 1.0, opacity)
+	if not is_current:
+		tint = Color(0.68, 0.74, 0.69, opacity * 0.82)
+	var cols := PackedColorArray()
+	for i in range(pts.size()):
+		cols.append(tint)
+	draw_polygon(pts, cols, uvs, tex)
+	return true
+
+
+func _cell_art_texture(cell: CellData) -> Texture2D:
+	var path := str(cell.art.get("path", ""))
+	if path == "":
+		return null
+	if not path.begins_with("res://") and not path.begins_with("user://"):
+		var candidate := "res://assets/cells/%s" % path
+		if ResourceLoader.exists(candidate):
+			path = candidate
+	if _art_cache.has(path):
+		return _art_cache[path]
+	var tex: Texture2D = null
+	if ResourceLoader.exists(path):
+		tex = load(path) as Texture2D
+	_art_cache[path] = tex
+	return tex
+
+
+func _draw_cell_surface(cell: CellData, tile: Dictionary, alpha: float, count: int, muted: bool) -> void:
 	var dec: Dictionary = _decor.get(cell.id, {})
 	var speckles: Array = dec.get("speckles", [])
+	var rot := layout_rotation
+	var trans := Vector2.ZERO
+	if str(tile.get("role", "")) != "current":
+		rot = float(tile.get("attach_rot", 0.0))
+		trans = tile.get("center", Vector2.ZERO)
+	var style := cell.surface
+	if style == "":
+		style = str(GameData.region_def(cell.region).get("texture", ""))
+	var dot_col := Color(0.07, 0.09, 0.09, alpha)
+	var line_col := Color(0.10, 0.13, 0.12, alpha * 0.9)
+	if style == "moss":
+		dot_col = Color(0.16, 0.30, 0.13, alpha)
+		line_col = Color(0.12, 0.22, 0.10, alpha)
+	elif style == "tide":
+		dot_col = Color(0.10, 0.25, 0.30, alpha)
+		line_col = Color(0.09, 0.30, 0.35, alpha)
+	elif style == "ash":
+		dot_col = Color(0.32, 0.16, 0.11, alpha)
+		line_col = Color(0.40, 0.22, 0.14, alpha)
+	if muted:
+		dot_col = GameData.muted(dot_col, 0.45)
+		line_col = GameData.muted(line_col, 0.45)
 	var n := mini(count, speckles.size())
 	for i in range(n):
 		var p: Vector2 = speckles[i]
-		var sp := _to_screen(p.rotated(layout_rotation))
+		var sp := _to_screen(p.rotated(rot) + trans)
 		var s := 0.55 + float(i % 3) * 0.55
-		draw_circle(sp, s, Color(0.07, 0.09, 0.09, alpha * (0.45 + 0.55 * float(i % 4) / 3.0)), true)
-	if alpha > 0.08:
+		if style == "tide":
+			draw_line(sp + Vector2(-4.0 - s, 0), sp + Vector2(4.0 + s, 0), line_col, 0.9, true)
+		elif style == "ash":
+			draw_line(sp + Vector2(-3.0, -2.0), sp + Vector2(3.0, 2.0), line_col, 1.0, true)
+		else:
+			draw_circle(sp, s, dot_col, true)
+	if alpha > 0.08 and style != "tide" and style != "ash":
 		var cracks: Array = dec.get("cracks", [])
 		for crack in cracks:
 			var pts := PackedVector2Array()
 			for p in crack:
-				pts.append(_to_screen(p.rotated(layout_rotation)))
-			Art.polyline(self, pts, Color(0.08, 0.10, 0.10, 0.13), 0.9)
+				pts.append(_to_screen(p.rotated(rot) + trans))
+			Art.polyline(self, pts, Color(line_col, line_col.a * 0.75), 0.9)
 
 
 func _draw_region_bands(cell: CellData, pts: PackedVector2Array, center_screen: Vector2, alpha: float, width: float, muted: bool) -> void:

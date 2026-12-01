@@ -7,8 +7,12 @@ var sides: int = 6
 var center: Vector2 = Vector2.ZERO
 var vertices: PackedVector2Array = PackedVector2Array()
 var region: String = ""
+var surface: String = ""
 var neighbors: Array = []
 var landmarks: Array = []
+## Optional per-cell artwork. Either {"path": "res://..."} or a plain path
+## parsed into this dictionary. Missing art falls back to the region surface.
+var art: Dictionary = {}
 
 
 func edge_start(i: int) -> Vector2:

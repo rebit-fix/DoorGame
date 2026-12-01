@@ -1,6 +1,8 @@
 class_name LevelModel
 extends RefCounted
 
+const AUTO_SIDE_LENGTH := 76.0
+
 var id: String = ""
 var title: String = "门"
 var subtitle: String = ""
@@ -10,6 +12,10 @@ var b_id: String = ""
 var cells: Dictionary = {}
 var order: Array[String] = []
 var regions: Dictionary = {}
+## True when the level only supplied cell names and channel links. The loader
+## then builds regular polygons and a display layout; movement still uses the
+## explicit logical neighbours.
+var topology_only: bool = false
 ## Geometric adjacency derived from the fixed vertices. It is used only for
 ## drawing region borders and island atmosphere, never for movement: the
 ## logical neighbour ids in CellData.neighbors define where a walk goes.
@@ -23,31 +29,71 @@ static func from_dict(data: Dictionary, shared: Dictionary) -> LevelModel:
 	m.id = str(data.get("id", ""))
 	m.title = str(data.get("title", "门"))
 	m.subtitle = str(data.get("subtitle", ""))
-	m.start_id = str(data.get("start", ""))
+	m.start_id = str(data.get("start", data.get("start_cell", "")))
 	m.a_id = str(data.get("a", m.start_id))
-	m.b_id = str(data.get("b", ""))
+	m.b_id = str(data.get("b", data.get("goal", data.get("target", ""))))
 	m.regions = shared.get("regions", {})
 
-	var first := true
-	for raw in data.get("cells", []):
+	var region_ids := m.regions.keys()
+	var default_region := str(region_ids[0]) if not region_ids.is_empty() else ""
+	var channel_base := int(data.get("channel_base", 0))
+	var raws := _normalize_cells(data.get("cells", []))
+	var pending: Array = []
+	for raw in raws:
 		var c := CellData.new()
 		c.id = str(raw.get("id", ""))
-		c.shape = str(raw.get("shape", "hex"))
-		c.sides = int(raw.get("sides", 6))
-		c.region = str(raw.get("region", ""))
-		var cen: Array = raw.get("center", [0, 0])
-		c.center = Vector2(float(cen[0]), float(cen[1]))
-		for v in raw.get("vertices", []):
-			c.vertices.append(Vector2(float(v[0]), float(v[1])))
-		c.neighbors = raw.get("neighbors", [])
-		while c.neighbors.size() < c.sides:
-			c.neighbors.append("")
-		for i in range(c.neighbors.size()):
-			if c.neighbors[i] == null:
-				c.neighbors[i] = ""
-		c.landmarks = raw.get("landmarks", [])
+		if c.id == "" or m.cells.has(c.id):
+			continue
+		var raw_shape := str(raw.get("shape", ""))
+		var default_sides := 6
+		if raw_shape == "square":
+			default_sides = 4
+		c.sides = clampi(int(raw.get("sides", default_sides)), 3, 12)
+		c.shape = raw_shape if raw_shape != "" else _shape_for_sides(c.sides)
+		c.region = str(raw.get("region", raw.get("area", default_region)))
+		var rdef: Dictionary = m.regions.get(c.region, {})
+		var surface := str(raw.get("surface", raw.get("terrain", "")))
+		if surface == "":
+			surface = str(rdef.get("texture", ""))
+		c.surface = surface
+		c.landmarks = raw.get("landmarks", []) if raw.get("landmarks") is Array else []
+		c.neighbors = _parse_channels(raw, c.sides, channel_base)
+		var art_raw = raw.get("art", raw.get("art_path", null))
+		if art_raw is String:
+			if str(art_raw) != "":
+				c.art = {"path": str(art_raw)}
+		elif art_raw is Dictionary:
+			c.art = art_raw.duplicate(true)
+		var verts = raw.get("vertices", [])
+		if verts is Array and verts.size() >= 3:
+			for v in verts:
+				if v is Array and v.size() >= 2:
+					c.vertices.append(Vector2(float(v[0]), float(v[1])))
+		if c.vertices.size() >= 3:
+			var cen = raw.get("center", null)
+			if cen is Array and cen.size() >= 2:
+				c.center = Vector2(float(cen[0]), float(cen[1]))
+			else:
+				c.center = _average_point(c.vertices)
+		else:
+			var cen2 = raw.get("center", null)
+			if cen2 is Array and cen2.size() >= 2:
+				c.center = Vector2(float(cen2[0]), float(cen2[1]))
+				c.vertices = _regular_vertices(c.center, c.sides, AUTO_SIDE_LENGTH)
+			else:
+				pending.append(c)
 		m.cells[c.id] = c
 		m.order.append(c.id)
+
+	if not pending.is_empty():
+		m.topology_only = true
+		_layout_all(m)
+
+	var first := true
+	for cid in m.order:
+		var c: CellData = m.cells[cid]
+		if c.vertices.size() < 3:
+			c.vertices = _regular_vertices(c.center, c.sides, AUTO_SIDE_LENGTH)
 		var r := c.aabb()
 		if first:
 			m.board_rect = r
@@ -55,14 +101,143 @@ static func from_dict(data: Dictionary, shared: Dictionary) -> LevelModel:
 		else:
 			m.board_rect = m.board_rect.merge(r)
 
-	m._build_geo_neighbors()
+	if not m.topology_only:
+		m._build_geo_neighbors()
 	m._build_islands()
 	m._validate_links()
+	if not m.cells.has(m.start_id):
+		push_warning("Level %s has an invalid start cell: %s" % [m.id, m.start_id])
+	if m.b_id != "" and not m.cells.has(m.b_id):
+		push_warning("Level %s has an invalid goal cell: %s" % [m.id, m.b_id])
+	elif m.b_id != "" and m.cells.has(m.start_id) and not m._reachable(m.start_id, m.b_id):
+		push_warning("Level %s goal %s is not reachable from start %s" % [m.id, m.b_id, m.start_id])
 	return m
+
+
+func _reachable(from_id: String, to_id: String) -> bool:
+	if from_id == to_id:
+		return true
+	var seen: Dictionary = {from_id: true}
+	var stack: Array[String] = [from_id]
+	while not stack.is_empty():
+		var cur: String = stack.pop_back()
+		var c: CellData = cells.get(cur)
+		if c == null:
+			continue
+		for i in range(c.sides):
+			var nid := str(c.neighbors[i])
+			if nid == "" or not cells.has(nid) or seen.has(nid):
+				continue
+			if nid == to_id:
+				return true
+			seen[nid] = true
+			stack.append(nid)
+	return false
+
+
+static func _normalize_cells(raw_cells) -> Array:
+	var out: Array = []
+	if raw_cells is Array:
+		for raw in raw_cells:
+			if raw is Dictionary:
+				out.append(raw)
+			elif raw is String:
+				out.append({"id": str(raw)})
+	elif raw_cells is Dictionary:
+		for key in raw_cells.keys():
+			var val = raw_cells[key]
+			var raw: Dictionary = {"id": str(key)}
+			if val is Dictionary:
+				raw = (val as Dictionary).duplicate(true)
+				if not raw.has("id"):
+					raw["id"] = str(key)
+			elif val is Array:
+				raw["channels"] = val
+			out.append(raw)
+	return out
+
+
+static func _shape_for_sides(sides: int) -> String:
+	if sides == 4:
+		return "square"
+	if sides == 6:
+		return "hex"
+	return "poly"
+
+
+static func _parse_channels(raw: Dictionary, sides: int, base: int) -> Array:
+	var out: Array = []
+	out.resize(sides)
+	for i in range(sides):
+		out[i] = ""
+	var source = raw.get("neighbors", raw.get("channels", raw.get("links", null)))
+	if source == null:
+		return out
+	if source is Array:
+		for i in range(mini(source.size(), sides)):
+			var v = source[i]
+			if v is Dictionary:
+				var idx := int(v.get("edge", v.get("index", v.get("slot", i))))
+				if base == 1:
+					idx -= 1
+				if idx >= 0 and idx < sides:
+					var t = v.get("to", v.get("target", v.get("id", "")))
+					out[idx] = "" if t == null else str(t)
+			elif v != null:
+				out[i] = str(v)
+	elif source is Dictionary:
+		for key in source.keys():
+			var idx2 := int(str(key)) - base
+			if idx2 < 0 or idx2 >= sides:
+				continue
+			var v2 = source[key]
+			if v2 is Dictionary:
+				v2 = v2.get("to", v2.get("target", v2.get("id", "")))
+			out[idx2] = "" if v2 == null else str(v2)
+	return out
+
+
+static func _regular_vertices(center: Vector2, sides: int, side_len: float) -> PackedVector2Array:
+	var n := clampi(sides, 3, 12)
+	var radius := side_len / (2.0 * sin(PI / float(n)))
+	var off := PI * 0.25 if n == 4 else 0.0
+	var pts := PackedVector2Array()
+	for i in range(n):
+		var a := off + TAU * float(i) / float(n)
+		pts.append(center + Vector2(cos(a), sin(a)) * radius)
+	return pts
+
+
+static func _average_point(pts: PackedVector2Array) -> Vector2:
+	var sum := Vector2.ZERO
+	for p in pts:
+		sum += p
+	return sum / maxf(float(pts.size()), 1.0)
+
+
+static func _layout_all(m: LevelModel) -> void:
+	var n := maxi(1, m.order.size())
+	var cols := maxi(1, int(ceil(sqrt(float(n)))))
+	var max_diameter := 0.0
+	for cid in m.order:
+		var c: CellData = m.cells[cid]
+		var radius := AUTO_SIDE_LENGTH / (2.0 * sin(PI / float(clampi(c.sides, 3, 12))))
+		max_diameter = maxf(max_diameter, radius * 2.0)
+	var spacing := max_diameter + 28.0
+	var rows := int(ceil(float(n) / float(cols)))
+	var origin := Vector2(-(cols - 1) * spacing * 0.5, -(rows - 1) * spacing * 0.5)
+	for idx in range(m.order.size()):
+		var c: CellData = m.cells[m.order[idx]]
+		var col := idx % cols
+		var row := int(idx / cols)
+		c.center = origin + Vector2(col * spacing, row * spacing)
+		c.vertices = _regular_vertices(c.center, c.sides, AUTO_SIDE_LENGTH)
 
 
 func _build_geo_neighbors() -> void:
 	geo_by_edge.clear()
+	if topology_only:
+		return
 	for a_id in order:
 		var a: CellData = cells[a_id]
 		for i in range(a.sides):
@@ -83,10 +258,25 @@ func _build_geo_neighbors() -> void:
 
 
 func _build_islands() -> void:
-	# The physical archipelago is defined by shared geometry, so its glow and
-	# grouping do not change when a logical edge changes target.
+	# Solid levels group by shared geometry. Topology-only levels group by their
+	# logical links instead, treating one-way channels as connections for the
+	# purpose of ambient island grouping.
 	var seen: Dictionary = {}
 	islands.clear()
+	var link_map: Dictionary = {}
+	if topology_only:
+		for cid in order:
+			var cell: CellData = cells[cid]
+			for i in range(cell.sides):
+				var nid := str(cell.neighbors[i])
+				if nid == "" or not cells.has(nid) or nid == cid:
+					continue
+				if not link_map.has(cid):
+					link_map[cid] = []
+				(link_map[cid] as Array).append(nid)
+				if not link_map.has(nid):
+					link_map[nid] = []
+				(link_map[nid] as Array).append(cid)
 	for cid in order:
 		if seen.has(cid):
 			continue
@@ -96,14 +286,20 @@ func _build_islands() -> void:
 		while not stack.is_empty():
 			var cur: String = stack.pop_back()
 			group.append(cur)
-			var cell: CellData = cells[cur]
-			for i in range(cell.sides):
-				var nid := str(geo_by_edge.get(edge_key(cur, i), ""))
-				if nid == "" or seen.has(nid):
+			var next_ids: Array = []
+			if topology_only:
+				next_ids = link_map.get(cur, [])
+			else:
+				var cell: CellData = cells[cur]
+				for i in range(cell.sides):
+					var nid := str(geo_by_edge.get(edge_key(cur, i), ""))
+					if nid != "":
+						next_ids.append(nid)
+			for nid in next_ids:
+				if seen.has(nid) or not cells.has(nid):
 					continue
-				if cells.has(nid):
-					seen[nid] = true
-					stack.append(nid)
+				seen[nid] = true
+				stack.append(nid)
 		islands.append(group)
 
 
@@ -113,7 +309,7 @@ func _validate_links() -> void:
 		for i in range(c.sides):
 			var n := str(c.neighbors[i])
 			if n == "":
-				push_warning("Cell %s edge %d has no logical neighbour." % [cid, i])
+				continue
 			elif n == cid or not cells.has(n):
 				push_warning("Cell %s edge %d has an invalid neighbour: %s" % [cid, i, n])
 
@@ -252,9 +448,14 @@ func region_accent(region_id: String) -> Color:
 
 
 func is_region_border(c: CellData, edge: int) -> bool:
-	# Colouring follows the fixed geometry, so both levels keep the exact same
-	# colour partition even when one logical edge is rewired.
-	var n := geo_neighbor(c.id, edge)
+	# Solid levels follow the fixed geometry, so both versions keep the same
+	# colour partition even when one logical edge is rewired. Topology-only
+	# levels have no shared geometry, so use the logical channel instead.
+	var n := ""
+	if topology_only:
+		n = neighbor(c.id, edge)
+	else:
+		n = geo_neighbor(c.id, edge)
 	if n == "":
 		return true
 	var other: CellData = cells.get(n)
