@@ -19,6 +19,7 @@ var level_label: Label
 var level_sub_label: Label
 var cell_label: Label
 var explored_label: Label
+var objective_label: Label
 
 var toast_panel: PanelContainer
 var toast_label: Label
@@ -181,7 +182,8 @@ func _build_ingame_panels() -> void:
 	dot.size = Vector2(6, 6)
 	dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	obj.add_child(dot)
-	obj.add_child(_label("从 A 点抵达 B 点", 13, Color(0.85, 0.80, 0.68, 0.9)))
+	objective_label = _label("从 A 点抵达 B 点", 13, Color(0.85, 0.80, 0.68, 0.9))
+	obj.add_child(objective_label)
 
 	# top-right: controls
 	top_right = PanelContainer.new()
@@ -302,13 +304,13 @@ func _build_title_overlay() -> void:
 	var door := _label("D  O  O  R", 24, Color(0.93, 0.88, 0.77), GameData.display())
 	door.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(door)
-	title_sub = _label("同一张地图，有一条边换了去向。", 16, Color(0.82, 0.72, 0.55))
+	title_sub = _label("沿着边走进房间，把路画在地图上。", 16, Color(0.82, 0.72, 0.55))
 	title_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(title_sub)
 	var gap := Control.new()
 	gap.custom_minimum_size = Vector2(0, 8)
 	v.add_child(gap)
-	var desc := _label("沿着格子的边走进邻格。每一面边界都通向某一格，但不一定是你记得的那一格。\n地图是空白的：格子和连接都由你亲手画。第二幕开始时，地图会清空。找到 B。", 14, Color(0.78, 0.76, 0.69, 0.9))
+	var desc := _label("沿着格子的边走进邻格。每一面边界都通向某一格，但不一定是你记得的那一格。\n地图是空白的：格子和连接都由你亲手画。第二幕开始时，地图会清空。找到终点。", 14, Color(0.78, 0.76, 0.69, 0.9))
 	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.custom_minimum_size = Vector2(600, 0)
@@ -505,7 +507,7 @@ func show_title(has_save: bool) -> void:
 	if has_save:
 		title_sub.text = "存档还在。地图会记得你画过的线与待确认的边。"
 	else:
-		title_sub.text = "同一张地图，有一条边换了去向。"
+		title_sub.text = "沿着边走进房间，把路画在地图上。"
 	set_ingame_visible(false)
 	title_overlay.modulate.a = 0.0
 	var tw := create_tween()
@@ -531,13 +533,13 @@ func hide_pause() -> void:
 func show_win(stats: Dictionary, final: bool) -> void:
 	_stats_final = final
 	set_ingame_visible(false)
-	win_title.text = "尾声 · 换了去向的边" if final else "门找到了"
+	win_title.text = "尾声 · 门已打开" if final else "门找到了"
 	if final:
-		win_sub.text = "你带着同一张地图，走过一条被换掉的边。庭院在身后合拢，像什么也没发生。"
+		win_sub.text = "你找到了门，也把走过的路留在了地图上。"
 		win_button.text = "回到标题"
 	else:
-		win_sub.text = "第一幕结束。同样的格子、同样的颜色、同样的地标，有一条边将不再通往原处。"
-		win_button.text = "前往第二幕"
+		win_sub.text = "这一幕结束了。下一幕会打开新的房间。"
+		win_button.text = "前往下一幕"
 	win_stats.text = "探索格数    %d / %d\n步行时间    %s\n地图连接    %d 条\n待确认标记  %d 条" % [
 		int(stats.get("visited", 0)), int(stats.get("total", 0)),
 		str(stats.get("time", "00:00")), int(stats.get("links", 0)), int(stats.get("unsure", 0))
@@ -576,6 +578,7 @@ func set_map_open(open: bool) -> void:
 func set_level(model: LevelModel) -> void:
 	level_label.text = model.title
 	level_sub_label.text = model.subtitle
+	objective_label.text = "从 %s 点前往 %s 点" % [model.start_id, model.b_id]
 	explored_label.text = "已走过 1 / %d 格 · 连接 0 · 待确认 0" % model.order.size()
 
 

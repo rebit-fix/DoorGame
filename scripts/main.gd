@@ -2,7 +2,7 @@ class_name Main
 extends Node2D
 
 const SAVE_PATH := "user://save.json"
-const SAVE_VERSION := 3
+const SAVE_VERSION := 4
 const LEVEL_ORDER := ["level_1", "level_2"]
 
 enum State { TITLE, PLAY, MAP, PAUSE, WIN }
@@ -24,6 +24,7 @@ var run_seconds: float = 0.0
 var level_started: bool = false
 var has_save: bool = false
 var _tutorial_map: bool = false
+var _tutorial_step: int = 0
 var _loaded_won: bool = false
 
 var _pending_save: Dictionary = {}
@@ -139,6 +140,7 @@ func _reset_run_state() -> void:
 	completing = false
 	run_seconds = 0.0
 	_loaded_won = false
+	_tutorial_step = 1 if model.id == "level_1" else 0
 	_next_is_final = model.id == "level_2"
 
 
@@ -242,6 +244,16 @@ func _apply_save(data: Dictionary) -> void:
 	busy = false
 	completing = false
 	_loaded_won = bool(data.get("won", false))
+	if data.has("tutorial_step"):
+		_tutorial_step = clampi(int(data.get("tutorial_step", 0)), 0, 8)
+	elif model.id == "level_1":
+		_tutorial_step = 1
+		if visited.has("C"):
+			_tutorial_step = 7
+		elif visited.has("B"):
+			_tutorial_step = 3
+	else:
+		_tutorial_step = 0
 	level_started = true
 	_next_is_final = model.id == "level_2"
 
@@ -261,7 +273,8 @@ func _start_from_save() -> void:
 		_apply_save(_pending_save)
 		_load_view()
 	_enter_play_state()
-	hud.toast("继续上次的路。地图会记得你标过的地方。", 3.2)
+	if not _tutorial_active():
+		hud.toast("继续上次的路。地图会记得你标过的地方。", 3.2)
 	sfx.play("paper", -4)
 	if _loaded_won and current_id == model.b_id:
 		_win_level()
@@ -273,7 +286,8 @@ func start_new() -> void:
 	_pending_save = {}
 	_load_level_fresh("level_1")
 	_enter_play_state()
-	hud.toast("数字键对应脚下的边。每一条边都会通向某一格。", 4.0)
+	if not _tutorial_active():
+		hud.toast("数字键对应脚下的边。每一条边都会通向某一格。", 4.0)
 	sfx.play("paper", -3)
 	save_game()
 
@@ -291,6 +305,9 @@ func _enter_play_state() -> void:
 	board.clear_hover()
 	board.set_goal(false)
 	_next_is_final = model.id == "level_2"
+	_tutorial_apply(true)
+	if _tutorial_step == 4 and current_id == "C":
+		call_deferred("_tutorial_open_c_map")
 
 
 func _on_new_game() -> void:
@@ -303,7 +320,8 @@ func _restart() -> void:
 	var lid := model.id
 	_load_level_fresh(lid)
 	_enter_play_state()
-	hud.toast("本关重新开始。地图也一并清空了。", 2.8)
+	if not _tutorial_active():
+		hud.toast("本关重新开始。地图也一并清空了。", 2.8)
 	save_game()
 
 
@@ -313,7 +331,8 @@ func _switch_level(level_id: String) -> void:
 	sfx.play("paper")
 	_load_level_fresh(level_id)
 	_enter_play_state()
-	hud.toast("已切换：%s" % model.title, 3.0)
+	if not _tutorial_active():
+		hud.toast("已切换：%s" % model.title, 3.0)
 	save_game()
 
 
@@ -327,7 +346,7 @@ func _next_level() -> void:
 		_enter_play_state()
 		hud.set_ingame_visible(true)
 		hud.fade_to(0.0, 0.55)
-		hud.toast("第二幕 · 地图清空。同样的庭院，有一条边换了去向。", 5.0)
+		hud.toast("%s · 地图清空。" % model.title, 5.0)
 		save_game()
 	else:
 		_finish()
@@ -504,6 +523,7 @@ func _try_move(edge: int) -> void:
 	_update_cell_hud(dest_cell)
 	save_game()
 	busy = false
+	_tutorial_after_move(from_id, edge, dest)
 	_after_arrival(dest_cell)
 
 
@@ -570,6 +590,176 @@ func _update_cell_hud(c: CellData) -> void:
 
 
 # ---------------------------------------------------------------------------
+# Guided first chapter
+# ---------------------------------------------------------------------------
+
+func _tutorial_active() -> bool:
+	return model != null and model.id == "level_1" and _tutorial_step > 0
+
+
+func _tutorial_apply(show_prompt: bool = false) -> void:
+	if not _tutorial_active():
+		board.clear_guide_edge()
+		return
+	var guide := -1
+	match _tutorial_step:
+		1:
+			if current_id == "A":
+				guide = 1
+		3, 6:
+			if current_id == "B":
+				guide = 2
+		5:
+			if current_id == "C":
+				guide = 3
+		7:
+			if current_id == "C":
+				guide = 0
+	board.set_guide_edge(guide)
+	if not show_prompt:
+		return
+	match _tutorial_step:
+		1:
+			if current_id == "A":
+				hud.toast("按 2 穿过门", 4.0)
+		2:
+			if current_id == "B":
+				hud.toast("按 Tab 打开地图，点空白处画下这个房间", 5.0)
+		3:
+			if current_id == "B":
+				hud.toast("画好了。按 3 走向下一格。", 4.0)
+		5:
+			if current_id == "C":
+				hud.toast("按 4 返回 B，记录反向通路。", 4.5)
+		6:
+			if current_id == "B":
+				hud.toast("反向通路已记录。按 3 再前往 C。", 4.5)
+		7:
+			if current_id == "C":
+				hud.toast("按 1 到达 D。", 4.0)
+
+
+func _tutorial_after_move(from_id: String, edge: int, dest_id: String) -> void:
+	if not _tutorial_active():
+		return
+	match _tutorial_step:
+		1:
+			if dest_id == "B":
+				_tutorial_step = 2
+				board.clear_guide_edge()
+				hud.toast("按 Tab 打开地图，点空白处画下这个房间", 5.0)
+				save_game()
+		2:
+			if dest_id == "B":
+				_tutorial_apply(true)
+		3:
+			if dest_id == "C":
+				_tutorial_step = 4
+				board.clear_guide_edge()
+				save_game()
+				call_deferred("_tutorial_open_c_map")
+		5:
+			if dest_id == "B":
+				_tutorial_step = 6
+				_tutorial_record_reverse()
+				board.set_guide_edge(2)
+				hud.toast("反向通路已记录。按 3 再前往 C。", 4.5)
+				save_game()
+		6:
+			if dest_id == "C":
+				_tutorial_step = 7
+				board.set_guide_edge(0)
+				hud.toast("按 1 到达 D。", 4.0)
+				save_game()
+		7:
+			if dest_id == "D":
+				_tutorial_step = 8
+				board.clear_guide_edge()
+				save_game()
+	_tutorial_apply(false)
+
+
+func _tutorial_map_opened() -> void:
+	if not _tutorial_active():
+		return
+	match _tutorial_step:
+		2:
+			if not _tutorial_has_game_cell("B"):
+				map.select_brush("cell")
+				map.set_tutorial_hint("点空白处画下这个房间")
+		3:
+			map.set_tutorial_hint("画好了。按 Tab 关地图，然后按 3。")
+		4:
+			map.select_brush("cell")
+			map.set_tutorial_hint("点上一格的 3 号边")
+		5:
+			map.set_tutorial_hint("按 Tab 关地图，然后按 4 返回 B。")
+
+
+func _tutorial_open_c_map() -> void:
+	if not _tutorial_active() or _tutorial_step != 4 or state != State.PLAY or current_id != "C":
+		return
+	open_map()
+	map.select_brush("cell")
+	map.set_tutorial_hint("点上一格的 3 号边")
+	_tutorial_check_map()
+
+
+func _tutorial_check_map() -> void:
+	if not _tutorial_active():
+		return
+	if _tutorial_step == 2 and _tutorial_has_game_cell("B"):
+		_tutorial_step = 3
+		board.set_guide_edge(2)
+		if state == State.MAP:
+			map.set_tutorial_hint("画好了。按 Tab 关地图，然后按 3。")
+		save_game()
+	elif _tutorial_step == 4 and _tutorial_has_game_cell("C"):
+		_tutorial_step = 5
+		map.clear_tutorial_hint()
+		save_game()
+		call_deferred("_tutorial_finish_c_drawing")
+
+
+func _tutorial_finish_c_drawing() -> void:
+	if not _tutorial_active() or _tutorial_step != 5:
+		return
+	var b := _tutorial_map_cell("B")
+	var c := _tutorial_map_cell("C")
+	if not b.is_empty() and not c.is_empty():
+		map.set_tutorial_link(str(b.get("id", "")), 2, str(c.get("id", "")), 3, true)
+	await get_tree().create_timer(0.55).timeout
+	if not _tutorial_active() or _tutorial_step != 5:
+		return
+	if state == State.MAP:
+		close_map()
+	else:
+		board.set_guide_edge(3)
+		hud.toast("按 4 返回 B，记录反向通路。", 4.5)
+	save_game()
+
+
+func _tutorial_record_reverse() -> void:
+	var b := _tutorial_map_cell("B")
+	var c := _tutorial_map_cell("C")
+	if b.is_empty() or c.is_empty():
+		return
+	map.set_tutorial_link(str(b.get("id", "")), 2, str(c.get("id", "")), 3, false)
+	map.set_tutorial_link(str(c.get("id", "")), 3, str(b.get("id", "")), 2, false)
+
+
+func _tutorial_has_game_cell(gid: String) -> bool:
+	return not _tutorial_map_cell(gid).is_empty()
+
+
+func _tutorial_map_cell(gid: String) -> Dictionary:
+	for c in map_cells:
+		if c is Dictionary and str(c.get("game_cell", "")) == gid:
+			return c
+	return {}
+
+
+# ---------------------------------------------------------------------------
 # Map & pause
 # ---------------------------------------------------------------------------
 
@@ -583,6 +773,7 @@ func open_map() -> void:
 	map.open()
 	hud.set_map_open(true)
 	hud.set_ingame_visible(false)
+	_tutorial_map_opened()
 	sfx.play("paper", -2)
 	if not _tutorial_map:
 		_tutorial_map = true
@@ -598,6 +789,7 @@ func close_map() -> void:
 	hud.set_ingame_visible(true)
 	sfx.play("paper", -5)
 	_update_hover()
+	_tutorial_apply(true)
 
 
 func _pause() -> void:
@@ -626,6 +818,7 @@ func _on_marks_changed() -> void:
 	marks = map.marks
 	var c := model.cell(current_id)
 	_update_cell_hud(c)
+	_tutorial_check_map()
 	save_game()
 
 
@@ -654,6 +847,7 @@ func save_game() -> void:
 		"marks": marks.duplicate(true),
 		"elapsed": run_seconds,
 		"won": state == State.WIN or completing,
+		"tutorial_step": _tutorial_step,
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f == null:

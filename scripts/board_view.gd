@@ -12,6 +12,8 @@ var visited: Dictionary = {}
 var hover_edge: int = -1
 var hover_cell: String = ""
 var hover_world: Vector2 = Vector2.ZERO
+## Tutorial edge that stays highlighted until the step changes.
+var guide_edge: int = -1
 
 var time: float = 0.0
 var goal_open: float = 0.0
@@ -66,6 +68,7 @@ func setup(level: LevelModel) -> void:
 	hover_edge = -1
 	hover_cell = ""
 	goal_open = 0.0
+	guide_edge = -1
 	_build_layout()
 	queue_redraw()
 
@@ -93,6 +96,16 @@ func set_hover(edge: int, cell: String, world: Vector2) -> void:
 		hover_cell = cell
 		queue_redraw()
 	hover_world = world
+
+
+func set_guide_edge(edge: int) -> void:
+	if guide_edge != edge:
+		guide_edge = edge
+		queue_redraw()
+
+
+func clear_guide_edge() -> void:
+	set_guide_edge(-1)
 
 
 func clear_hover() -> void:
@@ -352,6 +365,7 @@ func _draw() -> void:
 	for tile in ordered:
 		_draw_tile(tile, str(tile.role) == "current")
 	_draw_contents()
+	_draw_guide_edge()
 	_draw_motes()
 	_draw_player()
 	if has_focus:
@@ -596,6 +610,37 @@ func _draw_player() -> void:
 	draw_circle(Vector2(p.x, cy - 1.0), 1.0, Color(1.0, 0.94, 0.76, 0.8 * player_alpha), true)
 
 
+func _draw_guide_edge() -> void:
+	if guide_edge < 0 or model == null or not model.cells.has(current_id):
+		return
+	var c: CellData = model.cells[current_id]
+	if guide_edge >= c.sides:
+		return
+	var pts := _edge_screen_points(guide_edge)
+	var a: Vector2 = pts[0]
+	var b: Vector2 = pts[1]
+	var mid: Vector2 = pts[2]
+	var pulse := 0.5 + 0.5 * sin(time * 3.4)
+	var col := Color(1.0, 0.82, 0.42, 0.95)
+	draw_line(a, b, Color(col, 0.12 + 0.10 * pulse), 18.0 + 4.0 * pulse, true)
+	draw_line(a, b, col, 3.0, true)
+	for slot in _edge_slots:
+		if int(slot.i) != guide_edge:
+			continue
+		var idx := int(slot.view_index)
+		if idx >= 0 and idx < _tiles.size():
+			var npts := _to_screen_pts((_tiles[idx] as Dictionary).verts)
+			Art.closed_poly(self, npts, Color(col, 0.46 + 0.14 * pulse), 2.0)
+		break
+	var anchor := _to_screen(player_pos) + Vector2(0, 14)
+	Art.dashed_line(self, anchor, mid, Color(col, 0.45), 1.6, 5.0, 5.0, time * 12.0)
+	var dir := (mid - anchor).normalized()
+	if dir.length_squared() > 0.1:
+		var tip := mid - dir * 14.0
+		var side := Vector2(-dir.y, dir.x) * 5.0
+		draw_colored_polygon(PackedVector2Array([tip + dir * 7.0, tip + side, tip - side]), Color(col, 0.88))
+
+
 func _draw_edge_chips() -> void:
 	if model == null or not model.cells.has(current_id):
 		return
@@ -603,17 +648,21 @@ func _draw_edge_chips() -> void:
 	for i in range(c.sides):
 		var p := chip_position(i)
 		var hovered := hover_edge == i
-		var r := 8.8 if hovered else 7.3
+		var guided := guide_edge == i
+		var r := 8.8 if hovered else (8.4 if guided else 7.3)
 		var fill := Color(0.05, 0.07, 0.08, 0.86)
 		var border := Color(0.90, 0.84, 0.70, 0.55)
 		if hovered:
 			fill = Color(0.16, 0.14, 0.10, 0.96)
 			border = Color(1.0, 0.85, 0.52, 0.95)
+		elif guided:
+			fill = Color(0.20, 0.15, 0.07, 0.94)
+			border = Color(1.0, 0.82, 0.42, 0.95)
 		draw_circle(p + Vector2(0, 2), r + 1.5, Color(0, 0, 0, 0.35), true)
 		draw_circle(p, r, fill, true)
 		draw_arc(p, r, 0, TAU, 20, border, 1.3 if not hovered else 1.8, true)
 		var txt_col := Color(0.92, 0.87, 0.75, 0.75)
-		if hovered:
+		if hovered or guided:
 			txt_col = Color(1.0, 0.91, 0.68, 0.98)
 		Art.text_center(self, GameData.mono(), str(i + 1), p + Vector2(0, 0.5), 10, txt_col)
 

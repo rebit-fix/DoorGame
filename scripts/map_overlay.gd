@@ -88,6 +88,8 @@ var _stains: Array = []
 var _next_id: int = 1
 var _status_text: String = ""
 var _status_timer: float = 0.0
+## Persistent tutorial banner shown inside the map.
+var tutorial_hint: String = ""
 
 
 func _ready() -> void:
@@ -347,6 +349,7 @@ func open() -> void:
 	selected_cell_id = ""
 	cell_drag_origins.clear()
 	_reset_bend_state()
+	tutorial_hint = ""
 	_status_text = ""
 	_status_timer = 0.0
 	queue_redraw()
@@ -367,6 +370,42 @@ func close() -> void:
 	selected_cell_id = ""
 	cell_drag_origins.clear()
 	_reset_bend_state()
+	tutorial_hint = ""
+
+
+func set_tutorial_hint(text: String) -> void:
+	tutorial_hint = text
+	queue_redraw()
+
+
+func clear_tutorial_hint() -> void:
+	if tutorial_hint != "":
+		tutorial_hint = ""
+		queue_redraw()
+
+
+## Programmatic link used by the guided first chapter. When glue is true the
+## target cell is moved/rotated so the two selected edges coincide.
+func set_tutorial_link(src_id: String, src_edge: int, target_id: String, target_edge: int, glue: bool = false) -> bool:
+	if not _has_cell(src_id) or not _has_cell(target_id):
+		return false
+	var src := _cell_by_id(src_id)
+	var tc := _cell_by_id(target_id)
+	if src.is_empty() or tc.is_empty():
+		return false
+	if src_edge < 0 or src_edge >= int(src.get("sides", 0)) or target_edge < 0 or target_edge >= int(tc.get("sides", 0)):
+		return false
+	var key := LevelModel.edge_key(src_id, src_edge)
+	var mark := _mark(key)
+	mark["target"] = target_id
+	mark["target_edge"] = target_edge
+	mark.erase("curve")
+	if glue:
+		if not _glue_link(key):
+			_changed("glue", false)
+	else:
+		_changed("link", false)
+	return true
 
 
 func is_choosing_target() -> bool:
@@ -1590,6 +1629,7 @@ func _draw() -> void:
 	_draw_link_tooltip()
 	_draw_footer()
 	_draw_legend()
+	_draw_tutorial_hint()
 	_draw_status()
 
 
@@ -1620,7 +1660,7 @@ func _draw_header() -> void:
 		var info := "现在 · %s · %s · %d 条边" % [GameData.region_name(c.region), shape, c.sides]
 		draw_string(GameData.body(), Vector2(980, 84), info, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(INK, 0.55))
 		draw_string(GameData.body(), Vector2(980, 102), "已走过 %d / %d 格 · 已画 %d 格" % [visited.size(), model.order.size(), map_cells.size()], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.45))
-		draw_string(GameData.body(), Vector2(980, 120), "目标：找到 B · 画格形状：%s [Q]" % ("正方形" if cell_sides == 4 else "六边形"), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.45))
+		draw_string(GameData.body(), Vector2(980, 120), "目标：找到 %s · 画格形状：%s [Q]" % [model.b_id if model.b_id != "" else "?", "正方形" if cell_sides == 4 else "六边形"], HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(INK, 0.45))
 
 
 func _draw_paper_grid() -> void:
@@ -2283,6 +2323,17 @@ func _draw_legend() -> void:
 	draw_line(base + Vector2(352, -3), base + Vector2(374, -3), Color(TRAIL, 0.85), 2.6, true)
 	draw_circle(base + Vector2(363, -3), 3.0, Color(TRAIL, 0.95), true)
 	draw_string(GameData.body(), base + Vector2(382, 5), "刚刚通过", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(TRAIL, 0.85))
+
+
+func _draw_tutorial_hint() -> void:
+	if tutorial_hint == "":
+		return
+	var font := GameData.body()
+	var tw: float = font.get_string_size(tutorial_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+	var size := Vector2(tw + 40, 38)
+	var p := Vector2(paper_rect.get_center().x - size.x * 0.5, paper_rect.position.y + 20)
+	Art.round_rect(self, Rect2(p, size), Color(0.10, 0.18, 0.15, 0.95), Color(GOLD, 0.85), 9, 1)
+	draw_string(font, p + Vector2(20, 25), tutorial_hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(1.0, 0.94, 0.78, 0.98))
 
 
 func _draw_status() -> void:

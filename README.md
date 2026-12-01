@@ -1,11 +1,11 @@
 # 门 / DOOR
 
-一款用多格空间与“同一几何边、不同邻格”构成的双关迷你探索游戏。两幕共用同一套多边形铺砌、同一套区域颜色和同一套地标；**只有一条边的邻格 id 被换掉**。沿着格子的边走进邻格，把每条边通向哪里画进手绘地图，找到 B。
+一款用多格空间与“同一条边、不同去向”构成的迷你探索游戏。沿着格子的边走进邻格，把每条边通向哪里画进手绘地图，找到终点。
 
 - 引擎：Godot 4.5（GDScript，2D）
 - 分辨率：1600 × 900，自动等比缩放
-- 两幕：第一幕「回声庭院」、第二幕「同图异门」
-- 存档：`user://save.json`（版本 3，只保存当前关卡）
+- 两幕：第一幕「回声庭院」（引导短章）、第二幕「六门回廊」
+- 存档：`user://save.json`（版本 4，只保存当前关卡）
 
 ## 运行
 
@@ -53,18 +53,14 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 - 相邻关系是**按格子的半边记录**的：同一个几何边的两侧可以是不同的去向。这是“同一几何边、不同邻格”的基础。
 - 场景的每条边只显示模型记录的邻格，不会用上一格覆盖当前邻格；上一格与刚走过的边由手绘地图的“刚刚通过”高亮记录。
 
-## 第二幕的唯一结构差异
+## 关卡结构
 
-`level_1.json` 和 `level_2.json` 的 `cells` 完全一致：形状、顶点、区域颜色、导航地标、结构地标、A/B 点、铺砌轮廓都不变。
-
-唯一变化是一条半边：
-
-- 第一幕：`w1` 的第 2 条边（索引 1）指向 `w3`
-- 第二幕：`w1` 的第 2 条边指向 `c5`
-
-玩家从 `w1` 走进那条边时，第二幕会到达潮厅的 `c5`，而不是几何上相邻的 `w3`。系统不会提示“这里变了”；玩家只能通过画面中的落点和自己的记忆察觉。
-
-区域颜色边框等视觉信息由**固定几何**计算，不使用逻辑邻格，因此两幕的颜色分区完全一致。
+- 第一幕是 4 个房间的引导短章：`A → B → C → D`，逐步提示“按 2 穿过门”、打开地图画房间、记录反向通路。
+- 第二幕是 6 个房间的关卡：`A` 到 `F`，所有房间为正方形，通道全部按固定编号记录。
+- 关卡配置只需要房间名和通道关联；位置、中心点和顶点由加载器自动生成，也仍然兼容旧式的 `center` / `vertices` 写法。
+- 同一关内允许混用不同形状：每个房间单独写 `sides` 或 `shape`；通道编号固定为该房间的 `0 .. sides-1`。
+- 通道是单向的；同一个房间可以有多条不同边通向同一个目标。
+- 区域颜色来自 `data/shared.json`；地表可用 `moss` / `tide` / `ash`，也可以为单个房间指定 `art` 美术素材。
 
 ## 主场景
 
@@ -85,7 +81,7 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 手绘地图是玩家的**空白笔记本**，格子本身也由玩家亲手画：
 
 - 地图打开时没有自动生成的格子；游戏不会把走过的格子画到纸上。
-- 顶部只显示当前游戏格的信息（区域、形状、边数、已走过/已画数量、目标 B），作为画图的参考。
+- 顶部只显示当前游戏格的信息（区域、形状、边数、已走过/已画数量、目标格），作为画图的参考。
 - **画格**：选「画格」工具。
   - **直接点已有格子的边缘**：会贴着这条边生成一个相邻手绘格。如果当前游戏格还没有手绘格，新格按**当前游戏格**的形状绘制，并把一条边精确贴在被点的边上；否则新格复制被点格子的形状、半径和边方向。已经贴了格子的边不会重复生成。
   - **在空白处点一下**：直接生成一个默认大小的格子，不再需要拖拽。
@@ -145,13 +141,13 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 
 两关共用这套定义。
 
-### 关卡：`data/levels/level_1.json`
+### 关卡完整坐标格式（仍支持）
 
 ```json
 {
-  "id": "level_1",
-  "title": "第一幕 · 回声庭院",
-  "subtitle": "苔庭 · 潮厅 · 烬庭",
+  "id": "level_full_example",
+  "title": "完整坐标示例",
+  "subtitle": "旧式写法仍支持",
   "start": "w0",
   "a": "w0",
   "b": "e4",
@@ -230,7 +226,7 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 - 顶层的 `cells` 仍支持旧格式的 `center` / `vertices`；现有两关不需要改。
 - 新文件放进 `data/levels/` 后，可以先用 `--level=你的id` 直接调试；要加入正常关卡顺序，再在 `main.gd` 的 `LEVEL_ORDER`、`game_data.gd` 的 `level_ids()` 和暂停菜单的关卡按钮里登记。
 
-`tools/generate_levels.py` 生成这两份关卡 JSON：先保留所有几何相邻边，再把边界半边接成闭合图，最后复制出第二幕并只改 `w1[1]`。生成脚本会检查强连通、A→B 可达和“只差一条边”。
+`tools/generate_levels.py` 仍保留旧的生成/校验逻辑，会生成旧版的两关；当前 `data/levels/` 已改为无坐标配置，直接运行该脚本会覆盖现有文件。新关卡建议直接按上面的“无坐标配置”编写。
 
 ## 目录
 
@@ -257,28 +253,30 @@ tools/generate_levels.py
 
 ## 存档
 
-只保存一份当前关卡存档（版本 3）：
+只保存一份当前关卡存档（版本 4）：
 
 ```json
 {
-  "version": 3,
-  "level": "level_1",
-  "cell": "w1",
-  "visited": ["w0", "w1"],
+  "version": 4,
+  "level": "level_2",
+  "cell": "B",
+  "visited": ["A", "B"],
   "map_cells": [
-    {"id": "m1", "center": [610, 390], "radius": 58, "rotation": 0.0, "sides": 6, "game_cell": "w1"},
-    {"id": "m2", "center": [890, 440], "radius": 48, "rotation": 0.35, "sides": 4, "game_cell": ""}
+    {"id": "m1", "center": [610, 390], "radius": 58, "rotation": 0.0, "sides": 4, "game_cell": "A"},
+    {"id": "m2", "center": [890, 440], "radius": 58, "rotation": 0.0, "sides": 4, "game_cell": "B"}
   ],
   "marks": {
-    "m1:0": {"target": "m2", "target_edge": 1, "unsure": false, "curve": -0.24},
-    "m2:1": {"target": "m1", "target_edge": 0, "unsure": true}
+    "m1:1": {"target": "m2", "target_edge": 3, "unsure": false, "curve": -0.24},
+    "m2:3": {"target": "m1", "target_edge": 1, "unsure": true}
   },
   "elapsed": 123.4,
-  "won": false
+  "won": false,
+  "tutorial_step": 0
 }
 ```
 
 - `map_cells` 是玩家手绘格：纸面坐标、半径、朝向、边数；`game_cell` 可选，记录这个手绘格对应的真实游戏格，用于“当前格”金色高亮。多个手绘格可以指向同一个 `game_cell`；同组代表格会同步为相同的 `radius` 和 `rotation`（旋转优先），整图旋转本身只是显示层效果。`marks` 的键是 `手绘格id:边索引`，`target` 是另一个手绘格，`target_edge` 是那个格子的边索引（`-1` 表示只连到格心）。`target_edge` 用来表示“这两条边是同一条边”。`curve` 可选，表示玩家手动调整的连接弧度：以弦长为单位的有符号弯曲比例（约 `-1.6` 到 `1.6`）；缺失时使用自动绕障曲线，存在时（包括 `0`，表示手动拉直）使用二次曲线；双向连接只在其中一个标记上保存，渲染时共用。
+- `tutorial_step` 可选，记录第一幕引导进度；第二幕或旧存档中为 `0` 或缺失。
 - `visited` 仍记录游戏里真实走过的格子，只用于 HUD/顶部当前格参考；不会自动生成地图格子。
 - 不保存另一关的状态，也不做循环快照。
 - 标题界面有存档时显示「继续探索」；重开、切换关卡、完成第二幕后存档清除。
@@ -297,21 +295,21 @@ tools/generate_levels.py
 # 显示一个已画好两个格子和连接/待确认标记的地图样例
 ... -- --skip-title --fresh --map-demo
 
-# 走进旋转过的格子后，查看手绘地图与场景当前格的朝向对齐
-... -- --skip-title --fresh --move=5 --map-demo --shot="C:\temp\map-rot.png" --shot-delay=3
+# 进入 B 后，查看手绘地图与场景当前格的朝向对齐
+... -- --skip-title --fresh --move=2 --map-demo --shot="C:\temp\map-rot.png" --shot-delay=3
 
 # 直接显示某格 / 悬停 / 胜利界面
-... -- --skip-title --fresh --cell=c0 --visit=w0,w1,w3 --hover=1
-... -- --cell=e4 --win
+... -- --skip-title --fresh --cell=B --visit=A,B --hover=1
+... -- --level=level_2 --cell=F --win
 ... -- --pause
 
-# 用 BFS 自动走完当前关，并验证第二幕的改动边
+# 用 BFS 自动走完当前关，验证两关可达性
 ... -- --skip-title --fresh --route
 ... -- --skip-title --fresh --level=level_2 --route
 
 # 走一步后查看主场景局部展开（场景不旋转）
-... -- --skip-title --fresh --cell=w0 --move=1 --shot-delay=2
+... -- --skip-title --fresh --cell=A --move=2 --shot-delay=2
 
 # 走一步后打开手绘地图（地图本身是空白的，等待玩家画）
-... -- --skip-title --fresh --cell=w0 --move=1 --map
+... -- --skip-title --fresh --cell=A --move=2 --map
 ```
