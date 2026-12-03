@@ -1,0 +1,92 @@
+{
+  "version": 3,
+  "id": "chapter_4",
+  "title": "第四章 · 广播层",
+  "subtitle": "听清节拍，再选对门",
+  "start": "A",
+  "a": "A",
+  "b": "H",
+  "state": {
+    "bell_pattern": ""
+  },
+  "cells": [
+    {
+      "id": "A",
+      "shape": "square",
+      "neighbors": ["", "B", "C", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "B",
+      "shape": "square",
+      "neighbors": ["A", "D", "", "C"],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "C",
+      "shape": "square",
+      "neighbors": ["A", "D", "F", ""],
+      "region": "forge",
+      "surface": "ash",
+      "actions": [
+        {
+          "type": "flag",
+          "var": "bell_pattern",
+          "value": "short short long",
+          "prompt": "播放广播",
+          "message": "广播：短短长"
+        }
+      ]
+    },
+    {
+      "id": "D",
+      "sides": 6,
+      "neighbors": ["B", "E", "", "C", "F", ""],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "E",
+      "shape": "square",
+      "neighbors": ["F", "H", "G", "D"],
+      "region": "hall",
+      "surface": "tide",
+      "actions": [
+        {
+          "type": "set",
+          "var": "bell_tested",
+          "value": "true",
+          "requires": {
+            "bell_pattern": "short short long"
+          },
+          "prompt": "按铃测试",
+          "message": "铃声对上：短短长",
+          "denied": "还没记住广播里的节拍"
+        }
+      ]
+    },
+    {
+      "id": "F",
+      "sides": 6,
+      "neighbors": ["C", "D", "", "", "", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "G",
+      "shape": "square",
+      "neighbors": ["E", "", "", ""],
+      "region": "forge",
+      "surface": "ash"
+    },
+    {
+      "id": "H",
+      "shape": "square",
+      "neighbors": ["", "", "", ""],
+      "region": "garden",
+      "surface": "moss"
+    }
+  ]
+}

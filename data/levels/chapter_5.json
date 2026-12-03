@@ -1,0 +1,167 @@
+{
+  "version": 3,
+  "id": "chapter_5",
+  "title": "第五章 · 进水区",
+  "subtitle": "切换水位与分流，穿过浮桥",
+  "start": "A",
+  "a": "A",
+  "b": "P",
+  "state": {
+    "water": "low",
+    "flow": "wash"
+  },
+  "cells": [
+    {
+      "id": "A",
+      "shape": "square",
+      "neighbors": ["", "B", "C", ""],
+      "region": "forge",
+      "surface": "ash"
+    },
+    {
+      "id": "B",
+      "shape": "square",
+      "neighbors": ["A", "D", "", ""],
+      "region": "hall",
+      "surface": "tide",
+      "actions": [
+        {
+          "type": "toggle",
+          "var": "water",
+          "values": ["low", "high"],
+          "prompt": "拨动水位杆",
+          "message": "水位杆已切换"
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "shape": "square",
+      "neighbors": ["A", "D", "F", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "D",
+      "sides": 6,
+      "neighbors": ["B", "E", "", "C", "", ""],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "E",
+      "shape": "square",
+      "neighbors": [
+        "D",
+        {
+          "var": "water",
+          "routes": {
+            "low": "F",
+            "high": "G"
+          }
+        },
+        "",
+        ""
+      ],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "F",
+      "shape": "square",
+      "neighbors": ["C", "E", "", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "G",
+      "shape": "square",
+      "neighbors": ["E", "H", "J", ""],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "H",
+      "shape": "square",
+      "neighbors": ["G", "K", "I", ""],
+      "region": "forge",
+      "surface": "ash"
+    },
+    {
+      "id": "I",
+      "shape": "square",
+      "neighbors": ["H", "J", "", ""],
+      "region": "hall",
+      "surface": "tide",
+      "actions": [
+        {
+          "type": "toggle",
+          "var": "flow",
+          "values": ["wash", "return"],
+          "prompt": "扳动分流闸",
+          "message": "分流闸已切换"
+        }
+      ]
+    },
+    {
+      "id": "J",
+      "sides": 6,
+      "neighbors": ["G", "I", "K", "", "", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "K",
+      "shape": "square",
+      "neighbors": [
+        "H",
+        {
+          "var": "flow",
+          "routes": {
+            "wash": "J",
+            "return": "L"
+          }
+        },
+        "",
+        ""
+      ],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "L",
+      "shape": "square",
+      "neighbors": ["K", "M", "N", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "M",
+      "shape": "square",
+      "neighbors": ["L", "O", "", ""],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "N",
+      "sides": 6,
+      "neighbors": ["L", "O", "", "", "", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "O",
+      "shape": "square",
+      "neighbors": ["M", "P", "", "N"],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "P",
+      "shape": "square",
+      "neighbors": ["", "", "", ""],
+      "region": "forge",
+      "surface": "ash"
+    }
+  ]
+}

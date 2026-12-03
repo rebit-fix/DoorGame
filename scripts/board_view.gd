@@ -90,6 +90,11 @@ func set_current(cid: String, instant: bool = true) -> void:
 	queue_redraw()
 
 
+func refresh_layout() -> void:
+	_build_layout()
+	queue_redraw()
+
+
 func set_hover(edge: int, cell: String, world: Vector2) -> void:
 	if hover_edge != edge or hover_cell != cell:
 		hover_edge = edge
@@ -578,6 +583,11 @@ func _draw_contents() -> void:
 			Art.draw_struct(self, str(def2.get("style", "shards")), pos, c.edge_angle(edge) + 0.3, time, Color(str(def2.get("accent", "#d8b46a"))), 1.0)
 	if c.id == model.b_id:
 		Art.draw_goal_door(self, Vector2(0, -2), time, Color("#e6c079"), goal_open)
+	if not c.actions.is_empty():
+		var badge := Vector2(0, 26)
+		draw_circle(badge, 9.5, Color(0.04, 0.06, 0.06, 0.82), true)
+		draw_arc(badge, 9.5, 0, TAU, 24, Color(0.94, 0.78, 0.44, 0.9), 1.5, true)
+		Art.text_center(self, GameData.mono(), "E", badge + Vector2(0, 1), 10, Color(1.0, 0.92, 0.70, 0.98))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 

@@ -16,6 +16,10 @@ var regions: Dictionary = {}
 ## then builds regular polygons and a display layout; movement still uses the
 ## explicit logical neighbours.
 var topology_only: bool = false
+## Runtime state for conditional channels (water level, flow, locks, ...).
+var initial_state: Dictionary = {}
+var state: Dictionary = {}
+var has_conditional: bool = false
 ## Geometric adjacency derived from the fixed vertices. It is used only for
 ## drawing region borders and island atmosphere, never for movement: the
 ## logical neighbour ids in CellData.neighbors define where a walk goes.
@@ -33,6 +37,9 @@ static func from_dict(data: Dictionary, shared: Dictionary) -> LevelModel:
 	m.a_id = str(data.get("a", m.start_id))
 	m.b_id = str(data.get("b", data.get("goal", data.get("target", ""))))
 	m.regions = shared.get("regions", {})
+	var raw_state = data.get("state", {})
+	m.initial_state = (raw_state as Dictionary).duplicate(true) if raw_state is Dictionary else {}
+	m.state = m.initial_state.duplicate(true)
 
 	var region_ids := m.regions.keys()
 	var default_region := str(region_ids[0]) if not region_ids.is_empty() else ""
@@ -57,7 +64,12 @@ static func from_dict(data: Dictionary, shared: Dictionary) -> LevelModel:
 			surface = str(rdef.get("texture", ""))
 		c.surface = surface
 		c.landmarks = raw.get("landmarks", []) if raw.get("landmarks") is Array else []
+		c.actions = raw.get("actions", []) if raw.get("actions") is Array else []
 		c.neighbors = _parse_channels(raw, c.sides, channel_base)
+		_merge_conditional(c, raw, channel_base)
+		for n in c.neighbors:
+			if n is Dictionary:
+				m.has_conditional = true
 		var art_raw = raw.get("art", raw.get("art_path", null))
 		if art_raw is String:
 			if str(art_raw) != "":
@@ -109,7 +121,7 @@ static func from_dict(data: Dictionary, shared: Dictionary) -> LevelModel:
 		push_warning("Level %s has an invalid start cell: %s" % [m.id, m.start_id])
 	if m.b_id != "" and not m.cells.has(m.b_id):
 		push_warning("Level %s has an invalid goal cell: %s" % [m.id, m.b_id])
-	elif m.b_id != "" and m.cells.has(m.start_id) and not m._reachable(m.start_id, m.b_id):
+	elif not m.has_conditional and m.b_id != "" and m.cells.has(m.start_id) and not m._reachable(m.start_id, m.b_id):
 		push_warning("Level %s goal %s is not reachable from start %s" % [m.id, m.b_id, m.start_id])
 	return m
 
@@ -125,7 +137,7 @@ func _reachable(from_id: String, to_id: String) -> bool:
 		if c == null:
 			continue
 		for i in range(c.sides):
-			var nid := str(c.neighbors[i])
+			var nid := neighbor(cur, i)
 			if nid == "" or not cells.has(nid) or seen.has(nid):
 				continue
 			if nid == to_id:
@@ -177,12 +189,15 @@ static func _parse_channels(raw: Dictionary, sides: int, base: int) -> Array:
 		for i in range(mini(source.size(), sides)):
 			var v = source[i]
 			if v is Dictionary:
-				var idx := int(v.get("edge", v.get("index", v.get("slot", i))))
-				if base == 1:
-					idx -= 1
-				if idx >= 0 and idx < sides:
-					var t = v.get("to", v.get("target", v.get("id", "")))
-					out[idx] = "" if t == null else str(t)
+				if v.has("edge") or v.has("index") or v.has("slot") or v.has("to") or v.has("target"):
+					var idx := int(v.get("edge", v.get("index", v.get("slot", i))))
+					if base == 1:
+						idx -= 1
+					if idx >= 0 and idx < sides:
+						var t = v.get("to", v.get("target", v.get("id", "")))
+						out[idx] = "" if t == null else str(t)
+				else:
+					out[i] = (v as Dictionary).duplicate(true)
 			elif v != null:
 				out[i] = str(v)
 	elif source is Dictionary:
@@ -192,9 +207,27 @@ static func _parse_channels(raw: Dictionary, sides: int, base: int) -> Array:
 				continue
 			var v2 = source[key]
 			if v2 is Dictionary:
-				v2 = v2.get("to", v2.get("target", v2.get("id", "")))
-			out[idx2] = "" if v2 == null else str(v2)
+				if v2.has("to") or v2.has("target") or v2.has("id"):
+					v2 = v2.get("to", v2.get("target", v2.get("id", "")))
+					out[idx2] = "" if v2 == null else str(v2)
+				else:
+					out[idx2] = (v2 as Dictionary).duplicate(true)
+			else:
+				out[idx2] = "" if v2 == null else str(v2)
 	return out
+
+
+static func _merge_conditional(c: CellData, raw: Dictionary, base: int) -> void:
+	var cond = raw.get("conditional", raw.get("conditions", null))
+	if not (cond is Dictionary):
+		return
+	for key in cond.keys():
+		var idx := int(str(key)) - base
+		if idx < 0 or idx >= c.sides:
+			continue
+		var rule = cond[key]
+		if rule is Dictionary:
+			c.neighbors[idx] = (rule as Dictionary).duplicate(true)
 
 
 static func _regular_vertices(center: Vector2, sides: int, side_len: float) -> PackedVector2Array:
@@ -268,7 +301,7 @@ func _build_islands() -> void:
 		for cid in order:
 			var cell: CellData = cells[cid]
 			for i in range(cell.sides):
-				var nid := str(cell.neighbors[i])
+				var nid := neighbor(cid, i)
 				if nid == "" or not cells.has(nid) or nid == cid:
 					continue
 				if not link_map.has(cid):
@@ -307,11 +340,31 @@ func _validate_links() -> void:
 	for cid in order:
 		var c: CellData = cells[cid]
 		for i in range(c.sides):
-			var n := str(c.neighbors[i])
-			if n == "":
-				continue
-			elif n == cid or not cells.has(n):
-				push_warning("Cell %s edge %d has an invalid neighbour: %s" % [cid, i, n])
+			var raw = c.neighbors[i]
+			var targets: Array[String] = []
+			if raw is Dictionary:
+				targets = _route_targets(raw)
+			else:
+				targets = [str(raw)]
+			for n in targets:
+				if n == "":
+					continue
+				elif n == cid or not cells.has(n):
+					push_warning("Cell %s edge %d has an invalid neighbour: %s" % [cid, i, n])
+
+
+func _route_targets(rule: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var routes = rule.get("routes", null)
+	if not (routes is Dictionary):
+		routes = rule
+	for key in routes.keys():
+		if str(key) in ["var", "default", "routes"]:
+			continue
+		var target = routes[key]
+		if target is String and str(target) != "":
+			out.append(str(target))
+	return out
 
 
 static func edge_key(cell_id: String, edge: int) -> String:
@@ -341,7 +394,101 @@ func neighbor(cell_id: String, edge: int) -> String:
 	var c: CellData = cells.get(cell_id)
 	if c == null or edge < 0 or edge >= c.sides:
 		return ""
-	return str(c.neighbors[edge])
+	var raw = c.neighbors[edge]
+	if raw is Dictionary:
+		return _resolve_route(raw)
+	return str(raw)
+
+
+func _resolve_route(rule: Dictionary) -> String:
+	var var_name := str(rule.get("var", ""))
+	var routes: Dictionary = rule.get("routes", {}) if rule.get("routes") is Dictionary else {}
+	if routes.is_empty():
+		routes = rule
+		if rule.has("low") or rule.has("high"):
+			var_name = "water"
+		elif rule.has("wash") or rule.has("return"):
+			var_name = "flow"
+		elif rule.has("pending") or rule.has("release"):
+			var_name = "lock"
+	if var_name == "":
+		return ""
+	var key := str(state.get(var_name, ""))
+	if routes.has(key):
+		return str(routes[key])
+	return str(rule.get("default", ""))
+
+
+func reset_state() -> void:
+	state = initial_state.duplicate(true)
+
+
+func action_for(cell_id: String) -> Dictionary:
+	var c: CellData = cells.get(cell_id)
+	if c == null or c.actions.is_empty():
+		return {}
+	var a = c.actions[0]
+	return a if a is Dictionary else {}
+
+
+func interaction_prompt(cell_id: String) -> String:
+	var action := action_for(cell_id)
+	if action.is_empty():
+		return ""
+	var prompt := str(action.get("prompt", ""))
+	if prompt == "":
+		return ""
+	return "按 E %s" % prompt
+
+
+func apply_action(cell_id: String) -> Dictionary:
+	var action := action_for(cell_id)
+	if action.is_empty():
+		return {"ok": false, "message": ""}
+	var typ := str(action.get("type", ""))
+	if typ == "toggle":
+		var var_name := str(action.get("var", ""))
+		var values: Array = action.get("values", [])
+		if var_name == "" or values.is_empty():
+			return {"ok": false, "message": ""}
+		var cur := str(state.get(var_name, ""))
+		var idx := values.find(cur)
+		var next = values[(idx + 1) % values.size()] if idx >= 0 else values[0]
+		state[var_name] = next
+		return {"ok": true, "message": str(action.get("message", "已切换"))}
+	if typ == "set":
+		var requirements: Dictionary = action.get("requires", {}) if action.get("requires") is Dictionary else {}
+		for key in requirements.keys():
+			if str(state.get(str(key), "")) != str(requirements[key]):
+				return {"ok": false, "message": str(action.get("denied", "条件不满足"))}
+		var var_name2 := str(action.get("var", ""))
+		if var_name2 != "":
+			state[var_name2] = str(action.get("value", ""))
+		return {"ok": true, "message": str(action.get("message", "已执行"))}
+	if typ == "flag":
+		var var_name3 := str(action.get("var", ""))
+		if var_name3 != "":
+			state[var_name3] = str(action.get("value", ""))
+		return {"ok": true, "message": str(action.get("message", ""))}
+	return {"ok": false, "message": ""}
+
+
+func state_summary() -> String:
+	var parts: Array[String] = []
+	for key in ["water", "flow", "lock"]:
+		if state.has(key):
+			parts.append(_state_label(str(key), str(state[key])))
+	return " · ".join(parts)
+
+
+func _state_label(key: String, value: String) -> String:
+	if key == "water":
+		return "水位：" + ("低位" if value == "low" else ("高位" if value == "high" else value))
+	if key == "flow":
+		return "分流：" + ("清洗" if value == "wash" else ("回水" if value == "return" else value))
+	if key == "lock":
+		return "联锁：" + ("待机" if value == "pending" else ("放行" if value == "release" else value))
+	return "%s：%s" % [key, value]
 
 
 func edge_to_neighbor(cell_id: String, target_id: String) -> int:
@@ -349,7 +496,7 @@ func edge_to_neighbor(cell_id: String, target_id: String) -> int:
 	if c == null:
 		return -1
 	for i in range(c.sides):
-		if str(c.neighbors[i]) == target_id:
+		if neighbor(cell_id, i) == target_id:
 			return i
 	return -1
 

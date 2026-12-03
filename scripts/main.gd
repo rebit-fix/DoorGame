@@ -2,8 +2,8 @@ class_name Main
 extends Node2D
 
 const SAVE_PATH := "user://save.json"
-const SAVE_VERSION := 4
-const LEVEL_ORDER := ["level_1", "level_2"]
+const SAVE_VERSION := 5
+const LEVEL_ORDER := ["chapter_0", "chapter_1", "chapter_2", "chapter_3", "chapter_4", "chapter_5", "chapter_6"]
 
 enum State { TITLE, PLAY, MAP, PAUSE, WIN }
 
@@ -72,7 +72,7 @@ func _ready() -> void:
 	_pending_save = _read_save()
 	has_save = not _pending_save.is_empty()
 	if has_save:
-		var lvl := str(_pending_save.get("level", "level_1"))
+		var lvl := str(_pending_save.get("level", LEVEL_ORDER[0]))
 		if not FileAccess.file_exists("res://data/levels/%s.json" % lvl):
 			has_save = false
 			_pending_save = {}
@@ -82,7 +82,7 @@ func _ready() -> void:
 			_apply_save(_pending_save)
 			_load_view()
 	if model == null:
-		model = GameData.load_level("level_1")
+		model = GameData.load_level(LEVEL_ORDER[0])
 		_reset_run_state()
 		_load_view()
 	state = State.TITLE
@@ -140,8 +140,10 @@ func _reset_run_state() -> void:
 	completing = false
 	run_seconds = 0.0
 	_loaded_won = false
-	_tutorial_step = 1 if model.id == "level_1" else 0
-	_next_is_final = model.id == "level_2"
+	_tutorial_step = 1 if model.id == "chapter_0" else 0
+	_next_is_final = _is_final_level()
+	if model != null:
+		model.reset_state()
 
 
 func _load_view() -> void:
@@ -173,7 +175,7 @@ func _load_level_fresh(level_id: String, keep_stats: bool = false) -> bool:
 
 
 func _apply_save(data: Dictionary) -> void:
-	var lvl := str(data.get("level", "level_1"))
+	var lvl := str(data.get("level", LEVEL_ORDER[0]))
 	if model == null or model.id != lvl:
 		model = GameData.load_level(lvl)
 		if model == null:
@@ -188,6 +190,12 @@ func _apply_save(data: Dictionary) -> void:
 			visited[str(v)] = true
 	visited[model.start_id] = true
 	visited[current_id] = true
+	if model != null:
+		model.reset_state()
+		var raw_world = data.get("world_state", null)
+		if raw_world is Dictionary:
+			for key in raw_world.keys():
+				model.state[str(key)] = raw_world[key]
 	map_cells = []
 	for raw_cell in data.get("map_cells", []):
 		if not (raw_cell is Dictionary):
@@ -246,7 +254,7 @@ func _apply_save(data: Dictionary) -> void:
 	_loaded_won = bool(data.get("won", false))
 	if data.has("tutorial_step"):
 		_tutorial_step = clampi(int(data.get("tutorial_step", 0)), 0, 8)
-	elif model.id == "level_1":
+	elif model.id == "chapter_0":
 		_tutorial_step = 1
 		if visited.has("C"):
 			_tutorial_step = 7
@@ -255,7 +263,7 @@ func _apply_save(data: Dictionary) -> void:
 	else:
 		_tutorial_step = 0
 	level_started = true
-	_next_is_final = model.id == "level_2"
+	_next_is_final = _is_final_level()
 
 
 func _on_continue() -> void:
@@ -284,7 +292,7 @@ func start_new() -> void:
 	_delete_save()
 	has_save = false
 	_pending_save = {}
-	_load_level_fresh("level_1")
+	_load_level_fresh(LEVEL_ORDER[0])
 	_enter_play_state()
 	if not _tutorial_active():
 		hud.toast("数字键对应脚下的边。每一条边都会通向某一格。", 4.0)
@@ -304,7 +312,7 @@ func _enter_play_state() -> void:
 	board.has_focus = true
 	board.clear_hover()
 	board.set_goal(false)
-	_next_is_final = model.id == "level_2"
+	_next_is_final = _is_final_level()
 	_tutorial_apply(true)
 	if _tutorial_step == 4 and current_id == "C":
 		call_deferred("_tutorial_open_c_map")
@@ -337,19 +345,28 @@ func _switch_level(level_id: String) -> void:
 
 
 func _next_level() -> void:
-	if not _next_is_final:
-		sfx.play("paper")
-		hud.hide_win()
-		hud.fade_to(1.0, 0.42)
-		await get_tree().create_timer(0.46).timeout
-		_load_level_fresh("level_2")
-		_enter_play_state()
-		hud.set_ingame_visible(true)
-		hud.fade_to(0.0, 0.55)
-		hud.toast("%s · 地图清空。" % model.title, 5.0)
-		save_game()
-	else:
+	if _next_is_final:
 		_finish()
+		return
+	var idx := LEVEL_ORDER.find(model.id)
+	if idx < 0 or idx >= LEVEL_ORDER.size() - 1:
+		_finish()
+		return
+	var next_id: String = LEVEL_ORDER[idx + 1]
+	sfx.play("paper")
+	hud.hide_win()
+	hud.fade_to(1.0, 0.42)
+	await get_tree().create_timer(0.46).timeout
+	_load_level_fresh(next_id)
+	_enter_play_state()
+	hud.set_ingame_visible(true)
+	hud.fade_to(0.0, 0.55)
+	hud.toast("%s · 地图与到访记录清空。" % model.title, 5.0)
+	save_game()
+
+
+func _is_final_level() -> bool:
+	return model != null and LEVEL_ORDER.find(model.id) == LEVEL_ORDER.size() - 1
 
 
 func _finish() -> void:
@@ -361,7 +378,7 @@ func _finish() -> void:
 	has_save = false
 	_pending_save = {}
 	level_started = false
-	_load_level_fresh("level_1")
+	_load_level_fresh(LEVEL_ORDER[0])
 	level_started = false
 	state = State.TITLE
 	board.has_focus = false
@@ -406,6 +423,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					open_map()
 				elif k.keycode == KEY_ESCAPE:
 					_pause()
+				elif k.keycode == KEY_E:
+					_interact()
 				else:
 					var edge := _edge_for_key(k.keycode)
 					if edge >= 0:
@@ -552,7 +571,7 @@ func _win_level() -> void:
 	sfx.play("win", -2)
 	await get_tree().create_timer(0.85).timeout
 	state = State.WIN
-	_next_is_final = model.id == "level_2"
+	_next_is_final = _is_final_level()
 	var stats := {
 		"visited": visited.size(),
 		"total": model.order.size(),
@@ -587,6 +606,37 @@ func _count_unsure() -> int:
 
 func _update_cell_hud(c: CellData) -> void:
 	hud.set_cell(c, visited.size(), model.order.size(), _count_links(), _count_unsure())
+	_update_interaction_hud()
+
+
+func _update_interaction_hud() -> void:
+	if model == null:
+		return
+	hud.set_world_state(model.state_summary())
+	hud.set_interact_hint(model.interaction_prompt(current_id))
+
+
+func _interact() -> void:
+	if state != State.PLAY or busy or completing or model == null:
+		return
+	var action := model.action_for(current_id)
+	if action.is_empty():
+		return
+	var result := model.apply_action(current_id)
+	if not bool(result.get("ok", false)):
+		var denied := str(result.get("message", ""))
+		if denied != "":
+			hud.toast(denied, 3.0)
+		return
+	var message := str(result.get("message", ""))
+	if message != "":
+		hud.toast(message, 3.0)
+	board.refresh_layout()
+	board.clear_hover()
+	_update_interaction_hud()
+	_update_cell_hud(model.cell(current_id))
+	sfx.play("ui", -2)
+	save_game()
 
 
 # ---------------------------------------------------------------------------
@@ -594,7 +644,7 @@ func _update_cell_hud(c: CellData) -> void:
 # ---------------------------------------------------------------------------
 
 func _tutorial_active() -> bool:
-	return model != null and model.id == "level_1" and _tutorial_step > 0
+	return model != null and model.id == "chapter_0" and _tutorial_step > 0
 
 
 func _tutorial_apply(show_prompt: bool = false) -> void:
@@ -848,6 +898,7 @@ func save_game() -> void:
 		"elapsed": run_seconds,
 		"won": state == State.WIN or completing,
 		"tutorial_step": _tutorial_step,
+		"world_state": model.state.duplicate(true),
 	}
 	var f := FileAccess.open(SAVE_PATH, FileAccess.WRITE)
 	if f == null:
@@ -941,7 +992,7 @@ func _apply_debug_start() -> void:
 		else:
 			start_new()
 	elif _debug_fresh:
-		_load_level_fresh("level_1")
+		_load_level_fresh(LEVEL_ORDER[0])
 		_reset_run_state()
 		_load_view()
 		state = State.TITLE
@@ -978,7 +1029,7 @@ func _apply_debug_state() -> void:
 			"links": maxi(_count_links(), 7),
 			"unsure": maxi(_count_unsure(), 2),
 		}
-		hud.show_win(stats, model.id == "level_2")
+		hud.show_win(stats, _is_final_level())
 	if _debug_hover >= 0 and board.model != null:
 		var hp := board.chip_position(_debug_hover) + Vector2(14, 16)
 		board.set_hover(_debug_hover, "", hp)

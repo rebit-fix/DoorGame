@@ -1,8 +1,8 @@
 {
   "version": 3,
-  "id": "level_2",
-  "title": "第二幕 · 六门回廊",
-  "subtitle": "六扇门，只有一条通向终点",
+  "id": "chapter_1",
+  "title": "第一章 · 更衣走廊",
+  "subtitle": "蓝白柜、浅池与花洒",
   "start": "A",
   "a": "A",
   "b": "F",
@@ -11,8 +11,8 @@
       "id": "A",
       "shape": "square",
       "neighbors": ["", "B", "C", ""],
-      "region": "garden",
-      "surface": "moss"
+      "region": "hall",
+      "surface": "tide"
     },
     {
       "id": "B",
@@ -32,22 +32,22 @@
       "id": "D",
       "shape": "square",
       "neighbors": ["B", "E", "", "C"],
-      "region": "hall",
-      "surface": "tide"
+      "region": "forge",
+      "surface": "ash"
     },
     {
       "id": "E",
       "shape": "square",
       "neighbors": ["F", "", "", "D"],
-      "region": "forge",
-      "surface": "ash"
+      "region": "hall",
+      "surface": "tide"
     },
     {
       "id": "F",
       "shape": "square",
       "neighbors": ["", "", "", ""],
-      "region": "forge",
-      "surface": "ash"
+      "region": "garden",
+      "surface": "moss"
     }
   ]
 }

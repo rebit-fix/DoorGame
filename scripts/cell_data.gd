@@ -10,6 +10,7 @@ var region: String = ""
 var surface: String = ""
 var neighbors: Array = []
 var landmarks: Array = []
+var actions: Array = []
 ## Optional per-cell artwork. Either {"path": "res://..."} or a plain path
 ## parsed into this dictionary. Missing art falls back to the region surface.
 var art: Dictionary = {}

@@ -1,0 +1,90 @@
+{
+  "version": 3,
+  "id": "chapter_3",
+  "title": "第三章 · 水位维护层",
+  "subtitle": "拨动水位杆，选择低位或高位路线",
+  "start": "A",
+  "a": "A",
+  "b": "H",
+  "state": {
+    "water": "low"
+  },
+  "cells": [
+    {
+      "id": "A",
+      "shape": "square",
+      "neighbors": ["", "B", "C", ""],
+      "region": "forge",
+      "surface": "ash"
+    },
+    {
+      "id": "B",
+      "shape": "square",
+      "neighbors": ["A", "D", "", ""],
+      "region": "hall",
+      "surface": "tide",
+      "actions": [
+        {
+          "type": "toggle",
+          "var": "water",
+          "values": ["low", "high"],
+          "prompt": "拨动水位杆",
+          "message": "水位杆已切换"
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "shape": "square",
+      "neighbors": ["A", "D", "F", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "D",
+      "shape": "square",
+      "neighbors": [
+        "B",
+        {
+          "var": "water",
+          "routes": {
+            "low": "E",
+            "high": "G"
+          }
+        },
+        "",
+        "C"
+      ],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "E",
+      "sides": 6,
+      "neighbors": ["D", "F", "", "", "", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "F",
+      "shape": "square",
+      "neighbors": ["C", "B", "", ""],
+      "region": "forge",
+      "surface": "ash"
+    },
+    {
+      "id": "G",
+      "shape": "square",
+      "neighbors": ["D", "H", "", ""],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "H",
+      "shape": "square",
+      "neighbors": ["", "", "", ""],
+      "region": "forge",
+      "surface": "ash"
+    }
+  ]
+}

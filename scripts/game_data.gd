@@ -48,7 +48,7 @@ static func load_level(level_id: String) -> LevelModel:
 
 
 static func level_ids() -> Array[String]:
-	return ["level_1", "level_2"]
+	return ["chapter_0", "chapter_1", "chapter_2", "chapter_3", "chapter_4", "chapter_5", "chapter_6"]
 
 
 static func _read_json(path: String) -> Dictionary:

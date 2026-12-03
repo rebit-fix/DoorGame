@@ -20,6 +20,8 @@ var level_sub_label: Label
 var cell_label: Label
 var explored_label: Label
 var objective_label: Label
+var state_label: Label
+var interact_label: Label
 
 var toast_panel: PanelContainer
 var toast_label: Label
@@ -184,6 +186,10 @@ func _build_ingame_panels() -> void:
 	obj.add_child(dot)
 	objective_label = _label("从 A 点抵达 B 点", 13, Color(0.85, 0.80, 0.68, 0.9))
 	obj.add_child(objective_label)
+	state_label = _label("", 12, Color(0.70, 0.83, 0.82, 0.9))
+	v.add_child(state_label)
+	interact_label = _label("", 12, Color(0.92, 0.78, 0.46, 0.95))
+	v.add_child(interact_label)
 
 	# top-right: controls
 	top_right = PanelContainer.new()
@@ -371,6 +377,7 @@ func _build_pause_overlay() -> void:
 	v.add_child(_control_row("移动地图", "拖空白 / 中键 / 右键平移；滚轮缩放"))
 	v.add_child(_control_row("移动素材", "拖格子移动；拖圆点旋转；Shift 拖粘连块"))
 	v.add_child(_control_row("连接弧度", "移动工具下拖连接线调弧度；右键恢复自动"))
+	v.add_child(_control_row("E", "操作当前房间的开关、水位杆或联锁面板"))
 	v.add_child(_control_row("R / 点格内", "标记/取消本格（同一格可多个）"))
 	v.add_child(_control_row("擦除 / Esc", "点边删标记 / 点格内删格；Esc 返回"))
 	var gap2 := Control.new()
@@ -397,16 +404,18 @@ func _build_pause_overlay() -> void:
 	v.add_child(demo)
 	var lv := HBoxContainer.new()
 	lv.alignment = BoxContainer.ALIGNMENT_CENTER
-	lv.add_theme_constant_override("separation", 10)
+	lv.add_theme_constant_override("separation", 5)
 	v.add_child(lv)
-	var b1 := _button("第一幕", 120, 36)
-	b1.add_theme_font_size_override("font_size", 13)
-	b1.pressed.connect(func(): switch_level_pressed.emit("level_1"))
-	lv.add_child(b1)
-	var b2 := _button("第二幕", 120, 36)
-	b2.add_theme_font_size_override("font_size", 13)
-	b2.pressed.connect(func(): switch_level_pressed.emit("level_2"))
-	lv.add_child(b2)
+	var ids := GameData.level_ids()
+	for i in range(ids.size()):
+		var lid: String = str(ids[i])
+		var label := "序" if i == 0 else str(i)
+		var b := _button(label, 62, 34)
+		b.add_theme_font_size_override("font_size", 12)
+		var lm := GameData.load_level(lid)
+		b.tooltip_text = lm.title if lm != null else lid
+		b.pressed.connect(func(id: String = lid): switch_level_pressed.emit(id))
+		lv.add_child(b)
 
 
 func _build_win_overlay() -> void:
@@ -585,7 +594,7 @@ func set_level(model: LevelModel) -> void:
 func set_cell(c: CellData, visited_count: int, total: int, link_count: int, unsure_count: int) -> void:
 	if c == null:
 		return
-	var shape := "六边形" if c.sides == 6 else "正方形"
+	var shape := "六边形" if c.sides == 6 else ("正方形" if c.sides == 4 else "多边形")
 	var extra := ""
 	for lm in c.landmarks:
 		var ref := str(lm.get("ref", ""))
@@ -594,6 +603,14 @@ func set_cell(c: CellData, visited_count: int, total: int, link_count: int, unsu
 			break
 	cell_label.text = "%s · %s · %d 条边%s" % [GameData.region_name(c.region), shape, c.sides, extra]
 	explored_label.text = "已走过 %d / %d 格 · 连接 %d · 待确认 %d" % [visited_count, total, link_count, unsure_count]
+
+
+func set_world_state(text: String) -> void:
+	state_label.text = text
+
+
+func set_interact_hint(text: String) -> void:
+	interact_label.text = text
 
 
 func toast(text: String, seconds: float = 2.8) -> void:

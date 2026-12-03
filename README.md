@@ -4,8 +4,8 @@
 
 - 引擎：Godot 4.5（GDScript，2D）
 - 分辨率：1600 × 900，自动等比缩放
-- 两幕：第一幕「回声庭院」（引导短章）、第二幕「六门回廊」
-- 存档：`user://save.json`（版本 4，只保存当前关卡）
+- 七章：序章「门廊」、第一章「更衣走廊」、第二章「浅池回路」、第三章「水位维护层」、第四章「广播层」、第五章「进水区」、第六章「晨间放行」
+- 存档：`user://save.json`（版本 5，只保存当前关卡）
 
 ## 运行
 
@@ -39,6 +39,7 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 | 地图内缩放 | 鼠标滚轮在纸面上滚动，放大/缩小地图（以鼠标位置为中心） |
 | 地图内擦除 | 点有标记的边删标记；点格内或没有标记的边删掉手绘格 |
 | 地图内 `右键` | 擦除标记 / 取消选格；擦除工具下也可删除格子 |
+| `E` | 操作当前房间的开关、水位杆、分流闸或联锁面板 |
 | `Esc` | 暂停菜单；地图选目标时取消选格 |
 
 ## 核心规则
@@ -55,11 +56,17 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 
 ## 关卡结构
 
-- 第一幕是 4 个房间的引导短章：`A → B → C → D`，逐步提示“按 2 穿过门”、打开地图画房间、记录反向通路。
-- 第二幕是 6 个房间的关卡：`A` 到 `F`，所有房间为正方形，通道全部按固定编号记录。
+- 序章 `chapter_0`：4 个房间的引导短章，`A → B → C → D`，逐步提示移动、画房间和记录反向通路。
+- 第一章 `chapter_1`：更衣走廊、浅池、花洒和售票窗，`A → F`。
+- 第二章 `chapter_2`：旧捷径关闭后的浅池回路，`A → G`。
+- 第三章 `chapter_3`：水位维护层，B 的水位杆切换低位/高位，D 的 2 号门随水位去 E 或 G，`A → H`。
+- 第四章 `chapter_4`：广播层，C 播放“短短长”，E 的按铃测试需要先听过广播，`A → H`。
+- 第五章 `chapter_5`：进水区，B 切水位、I 切分流；E 的 2 号门看水位，K 的 2 号门看清洗/回水，`A → P`。
+- 第六章 `chapter_6`：晨间放行，H 切水位、N 切分流、S 合闸；K/P/U 的 2 号门分别受水位、分流和联锁影响，`A → V`。
 - 关卡配置只需要房间名和通道关联；位置、中心点和顶点由加载器自动生成，也仍然兼容旧式的 `center` / `vertices` 写法。
 - 同一关内允许混用不同形状：每个房间单独写 `sides` 或 `shape`；通道编号固定为该房间的 `0 .. sides-1`。
 - 通道是单向的；同一个房间可以有多条不同边通向同一个目标。
+- 条件通道用 `{"var": "water", "routes": {"low": "E", "high": "G"}}` 表示；当前状态保存在存档里。
 - 区域颜色来自 `data/shared.json`；地表可用 `moss` / `tide` / `ash`，也可以为单个房间指定 `art` 美术素材。
 
 ## 主场景
@@ -128,7 +135,7 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 - **待确认**：标记这条边“与预期不符”或“待确认”，用琥珀色虚线和“？”表示，可与连接并存。
 - **擦除**：点有标记的边删标记；点格内或没有标记的边删除这个手绘格及其相关标记。右键在擦除工具下也可删除格子。
 - 地图不会自动生成格子或连线；所有格子、连接、待确认都是玩家画/写的。
-- 第二幕开始时手绘地图与探索记录清空。
+- 每次进入下一章时，手绘地图与本章探索记录清空。
 - 标记不会过期或变灰。
 
 ## 数据格式
@@ -139,7 +146,7 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 - `nav_landmarks`：区域中心的大型导航地标
 - `struct_landmarks`：贴边的小型结构地标
 
-两关共用这套定义。
+所有章节共用这套定义。
 
 ### 关卡完整坐标格式（仍支持）
 
@@ -222,19 +229,21 @@ Godot_v4.5.1-stable_mono_win64_console.exe --path "F:\game made by my self\door"
 - `cells` 也可以是字典：`{"A": ["B", "C"], "B": ["A"]}`，值数组按 0 开始的通道编号写入。
 - 同一个格子可以混用不同边数：每格单独写 `sides`，自动生成对应正多边形；场景会把邻格旋转贴到当前通道所在的边上。
 - 自动布局只用于绘制和编辑器显示，**不会改变通道逻辑**；移动仍然只看 `neighbors`。
+- 条件通道：`neighbors` 的某一项可以写成 `{"var": "water", "routes": {"low": "E", "high": "G"}}`；当前值来自顶层 `state`，没有命中时使用 `"default"`。
+- 顶层 `state` 是初始世界状态，例如 `{"water": "low", "flow": "wash", "lock": "pending"}`。
+- 房间可以带 `actions`：`toggle` 切换状态，`set` 在满足 `requires` 时修改状态，`flag` 记录剧情标记；按 `E` 触发当前房间的第一个 action。
 - `art` 是可选美术素材路径，例如 `res://assets/cells/b.png`；也可以只写 `b.png`，会自动到 `assets/cells/` 下查找。对象写法支持 `path`、`opacity`、`scale`、`offset_x`、`offset_y`；素材会按格子包围盒裁切，找不到时自动退回地表样式。
-- 顶层的 `cells` 仍支持旧格式的 `center` / `vertices`；现有两关不需要改。
+- 顶层的 `cells` 仍支持旧格式的 `center` / `vertices`；现有七章不需要改。
 - 新文件放进 `data/levels/` 后，可以先用 `--level=你的id` 直接调试；要加入正常关卡顺序，再在 `main.gd` 的 `LEVEL_ORDER`、`game_data.gd` 的 `level_ids()` 和暂停菜单的关卡按钮里登记。
 
-`tools/generate_levels.py` 仍保留旧的生成/校验逻辑，会生成旧版的两关；当前 `data/levels/` 已改为无坐标配置，直接运行该脚本会覆盖现有文件。新关卡建议直接按上面的“无坐标配置”编写。
+`tools/generate_levels.py` 仍保留旧的生成/校验逻辑，会生成旧版 `level_1` / `level_2`；当前 `data/levels/` 已改为 `chapter_0` 到 `chapter_6`，直接运行该脚本会写入旧文件而不影响新章节。新关卡建议直接按上面的“无坐标配置”编写。
 
 ## 目录
 
 ```
 data/
   shared.json
-  levels/level_1.json
-  levels/level_2.json
+  levels/chapter_0.json … chapter_6.json
 assets/cells/       # 可选：格子美术素材
 scenes/Main.tscn
 scripts/
@@ -253,12 +262,12 @@ tools/generate_levels.py
 
 ## 存档
 
-只保存一份当前关卡存档（版本 4）：
+只保存一份当前关卡存档（版本 5）：
 
 ```json
 {
-  "version": 4,
-  "level": "level_2",
+  "version": 5,
+  "level": "chapter_3",
   "cell": "B",
   "visited": ["A", "B"],
   "map_cells": [
@@ -271,15 +280,17 @@ tools/generate_levels.py
   },
   "elapsed": 123.4,
   "won": false,
-  "tutorial_step": 0
+  "tutorial_step": 0,
+  "world_state": {"water": "high"}
 }
 ```
 
 - `map_cells` 是玩家手绘格：纸面坐标、半径、朝向、边数；`game_cell` 可选，记录这个手绘格对应的真实游戏格，用于“当前格”金色高亮。多个手绘格可以指向同一个 `game_cell`；同组代表格会同步为相同的 `radius` 和 `rotation`（旋转优先），整图旋转本身只是显示层效果。`marks` 的键是 `手绘格id:边索引`，`target` 是另一个手绘格，`target_edge` 是那个格子的边索引（`-1` 表示只连到格心）。`target_edge` 用来表示“这两条边是同一条边”。`curve` 可选，表示玩家手动调整的连接弧度：以弦长为单位的有符号弯曲比例（约 `-1.6` 到 `1.6`）；缺失时使用自动绕障曲线，存在时（包括 `0`，表示手动拉直）使用二次曲线；双向连接只在其中一个标记上保存，渲染时共用。
-- `tutorial_step` 可选，记录第一幕引导进度；第二幕或旧存档中为 `0` 或缺失。
+- `tutorial_step` 可选，记录序章引导进度；其他章节或旧存档中为 `0` 或缺失。
+- `world_state` 记录本章的开关状态，例如水位、分流、联锁、广播节拍。
 - `visited` 仍记录游戏里真实走过的格子，只用于 HUD/顶部当前格参考；不会自动生成地图格子。
 - 不保存另一关的状态，也不做循环快照。
-- 标题界面有存档时显示「继续探索」；重开、切换关卡、完成第二幕后存档清除。
+- 标题界面有存档时显示「继续探索」；重开、切换章节、完成第六章后存档清除。
 
 ## 调试参数
 
@@ -300,12 +311,12 @@ tools/generate_levels.py
 
 # 直接显示某格 / 悬停 / 胜利界面
 ... -- --skip-title --fresh --cell=B --visit=A,B --hover=1
-... -- --level=level_2 --cell=F --win
+... -- --level=chapter_6 --cell=V --win
 ... -- --pause
 
-# 用 BFS 自动走完当前关，验证两关可达性
+# 用 BFS 自动走完无状态机关章节，验证可达性
 ... -- --skip-title --fresh --route
-... -- --skip-title --fresh --level=level_2 --route
+... -- --skip-title --fresh --level=chapter_2 --route
 
 # 走一步后查看主场景局部展开（场景不旋转）
 ... -- --skip-title --fresh --cell=A --move=2 --shot-delay=2

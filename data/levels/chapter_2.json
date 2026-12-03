@@ -1,0 +1,60 @@
+{
+  "version": 3,
+  "id": "chapter_2",
+  "title": "第二章 · 浅池回路",
+  "subtitle": "旧捷径关闭，入口与池沿改变",
+  "start": "A",
+  "a": "A",
+  "b": "G",
+  "cells": [
+    {
+      "id": "A",
+      "shape": "square",
+      "neighbors": ["", "B", "", ""],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "B",
+      "shape": "square",
+      "neighbors": ["", "", "", "C"],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "C",
+      "sides": 6,
+      "neighbors": ["A", "D", "", "", "", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "D",
+      "shape": "square",
+      "neighbors": ["", "E", "", "C"],
+      "region": "forge",
+      "surface": "ash"
+    },
+    {
+      "id": "E",
+      "shape": "square",
+      "neighbors": ["", "G", "F", "D"],
+      "region": "hall",
+      "surface": "tide"
+    },
+    {
+      "id": "F",
+      "shape": "square",
+      "neighbors": ["E", "", "", ""],
+      "region": "garden",
+      "surface": "moss"
+    },
+    {
+      "id": "G",
+      "shape": "square",
+      "neighbors": ["", "", "", ""],
+      "region": "forge",
+      "surface": "ash"
+    }
+  ]
+}

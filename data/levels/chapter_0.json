@@ -1,8 +1,8 @@
 {
   "version": 3,
-  "id": "level_1",
-  "title": "第一幕 · 回声庭院",
-  "subtitle": "门廊 · 画室 · 转角",
+  "id": "chapter_0",
+  "title": "序章 · 门廊",
+  "subtitle": "按提示穿过第一扇门",
   "start": "A",
   "a": "A",
   "b": "D",
