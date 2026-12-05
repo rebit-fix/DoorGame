@@ -300,14 +300,14 @@ func _build_title_overlay() -> void:
 	v.alignment = BoxContainer.ALIGNMENT_CENTER
 	v.add_theme_constant_override("separation", 8)
 	margin.add_child(v)
-	var eye := _label("A N   E X P L O R A T I O N   I N   T W O   M A P S", 10, Color(0.82, 0.67, 0.42, 0.72), GameData.mono())
+	var eye := _label("A   P O O L   L O O P   E X P L O R A T I O N", 10, Color(0.82, 0.67, 0.42, 0.72), GameData.mono())
 	eye.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(eye)
-	var big := _label("门", 112, Color("#e5c584"), GameData.display())
+	var big := _label("pool", 112, Color("#e5c584"), GameData.display())
 	big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	big.add_theme_constant_override("outline_size", 0)
 	v.add_child(big)
-	var door := _label("D  O  O  R", 24, Color(0.93, 0.88, 0.77), GameData.display())
+	var door := _label("L  O  O  P", 24, Color(0.93, 0.88, 0.77), GameData.display())
 	door.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(door)
 	title_sub = _label("沿着边走进房间，把路画在地图上。", 16, Color(0.82, 0.72, 0.55))
@@ -316,7 +316,7 @@ func _build_title_overlay() -> void:
 	var gap := Control.new()
 	gap.custom_minimum_size = Vector2(0, 8)
 	v.add_child(gap)
-	var desc := _label("沿着格子的边走进邻格。每一面边界都通向某一格，但不一定是你记得的那一格。\n地图是空白的：格子和连接都由你亲手画。第二幕开始时，地图会清空。找到终点。", 14, Color(0.78, 0.76, 0.69, 0.9))
+	var desc := _label("沿着格子的边走进邻格。每一面边界都通向某一格，但不一定是你记得的那一格。\n地图是空白的：格子和连接都由你亲手画。每进入下一章时，地图会清空。找到终点。", 14, Color(0.78, 0.76, 0.69, 0.9))
 	desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	desc.custom_minimum_size = Vector2(600, 0)
@@ -431,7 +431,7 @@ func _build_win_overlay() -> void:
 	v.add_theme_constant_override("separation", 10)
 	v.alignment = BoxContainer.ALIGNMENT_CENTER
 	margin.add_child(v)
-	var eye := _label("THE DOOR", 10, Color(0.82, 0.67, 0.42, 0.8), GameData.mono())
+	var eye := _label("POOL LOOP", 10, Color(0.82, 0.67, 0.42, 0.8), GameData.mono())
 	eye.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	v.add_child(eye)
 	win_title = _label("门找到了", 40, Color("#f0d497"), GameData.display())
@@ -458,7 +458,7 @@ func _build_win_overlay() -> void:
 	var gap2 := Control.new()
 	gap2.custom_minimum_size = Vector2(0, 18)
 	v.add_child(gap2)
-	win_button = _button("前往第二幕", 240, 50)
+	win_button = _button("前往下一幕", 240, 50)
 	win_button.pressed.connect(_on_win_button)
 	v.add_child(win_button)
 

@@ -10,7 +10,7 @@ config_version=5
 
 [application]
 
-config/name="DOOR"
+config/name="pool loop"
 config/description="沿着多边形的边走进邻格。画下每条边的去向，发现一条换了去向的边。"
 run/main_scene="res://scenes/Main.tscn"
 config/features=PackedStringArray("4.5", "Forward Plus")
